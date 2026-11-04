@@ -4,6 +4,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 COPY src ./src
+COPY panel ./panel
 COPY config.example.json ./
 
 # config.json (opcional), world/ e data/ ficam em /srv: monte o volume persistente da plataforma ali.

@@ -12,6 +12,16 @@
   "strictVersion": true,
 
   "dataDir": "./data",
+  "worldsDir": "./worlds",
+  "defaultWorld": "",
+  "admin": {
+    "password": "",
+    "maxUploadMB": 200
+  },
+  "minecraft": {
+    "enabled": false,
+    "port": 25565
+  },
   "world": {
     "dir": "./world",
     "name": "Mundo do Servidor",

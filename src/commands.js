@@ -141,7 +141,7 @@ const COMMANDS = {
   tp: {
     usage: 'tp <jogador> <destino|x y z>',
     desc: 'teleporta um jogador',
-    run(ctx, args) {
+    async run(ctx, args) {
       const { server } = ctx;
       // "/tp destino" no chat: teleporta quem digitou
       if (args.length === 1 || args.length === 3) {
@@ -154,6 +154,10 @@ const COMMANDS = {
       if (args.length === 2) {
         const dest = server.find(args[1]);
         if (!dest?.pos) return ctx.reply('Destino não está online (ou sem posição ainda).');
+        if (dest.world !== who.world) {
+          await server.sendToWorld(who, dest.world, [...dest.pos]);
+          return ctx.reply(`${who.name} levado até ${dest.name} no mundo "${dest.world.id}".`);
+        }
         p = [...dest.pos];
       } else if (args.length === 4) {
         const base = who.pos ?? [0, 0, 0];
@@ -166,31 +170,101 @@ const COMMANDS = {
       ctx.reply(`${who.name} teleportado para ${p.map((v) => v.toFixed(1)).join(' ')}.`);
     },
   },
-  setspawn: {
-    usage: 'setspawn [x y z]',
-    desc: 'define o ponto de nascimento',
+  setworldspawn: {
+    usage: 'setworldspawn [x y z] [mundo]',
+    desc: 'define onde se nasce no mundo (sem coordenadas: onde você está)',
     run(ctx, args) {
+      const { server } = ctx;
+      let w = ctx.sender?.world ?? server.worlds.default();
+      if (args.length === 1 || args.length === 4) {
+        w = server.worlds.get(args.pop());
+        if (!w) return ctx.reply('Mundo não existe. Veja /world list.');
+      }
       let p;
-      if (args.length === 3) p = args.map(Number);
-      else if (ctx.sender?.pos) p = [...ctx.sender.pos];
-      if (!p || !p.every(Number.isFinite)) return ctx.reply('Uso: /setspawn x y z (ou em jogo, sem argumentos)');
-      ctx.server.world.setSpawn(p);
-      ctx.reply(`Spawn definido em ${p.map((v) => v.toFixed(1)).join(' ')}.`);
+      if (args.length === 3) {
+        const base = ctx.sender?.pos ?? [0, 0, 0];
+        p = args.map((v, i) => (v.startsWith('~') ? base[i] + Number(v.slice(1) || 0) : Number(v)));
+      } else if (ctx.sender?.pos && ctx.sender.world === w) {
+        // centro do bloco, como no Minecraft
+        p = [Math.floor(ctx.sender.pos[0]) + 0.5, Math.floor(ctx.sender.pos[1] + 0.001), Math.floor(ctx.sender.pos[2]) + 0.5];
+      }
+      if (!p || !p.every(Number.isFinite)) return ctx.reply('Uso: /setworldspawn [x y z] [mundo] (sem coordenadas, em jogo: onde você está)');
+      w.setSpawn(p);
+      server.broadcastWorld(w, { t: 'spawn', p });
+      ctx.reply(`Spawn do mundo "${w.id}" definido em ${p.map((v) => v.toFixed(1)).join(' ')}.`);
     },
   },
   time: {
     usage: 'time <set|add> <valor|day|noon|night|midnight>',
-    desc: 'muda a hora (0..1)',
+    desc: 'muda a hora (0..1) no seu mundo',
     run(ctx, [sub, val]) {
       const named = { day: 0.05, noon: 0.25, night: 0.55, midnight: 0.75 };
-      const w = ctx.server.world;
+      const w = ctx.sender?.world ?? ctx.server.worlds.default();
       const v = named[val] ?? Number(val);
       if (!['set', 'add'].includes(sub) || !Number.isFinite(v)) {
-        return ctx.reply(`Hora atual: ${w.time.toFixed(3)}. Uso: /time <set|add> <valor|day|noon|night|midnight>`);
+        return ctx.reply(`Hora atual em "${w.id}": ${w.time.toFixed(3)}. Uso: /time <set|add> <valor|day|noon|night|midnight>`);
       }
       w.time = (((sub === 'set' ? v : w.time + v) % 1) + 1) % 1;
-      ctx.server.broadcast({ t: 'time', v: w.time });
-      ctx.reply(`Hora definida para ${w.time.toFixed(3)}.`);
+      ctx.server.broadcastWorld(w, { t: 'time', v: w.time });
+      ctx.reply(`Hora de "${w.id}" definida para ${w.time.toFixed(3)}.`);
+    },
+  },
+  world: {
+    public: true,
+    usage: 'world [list | <id> | create <id> <preset> | delete <id>]',
+    desc: 'lista os mundos ou vai para um',
+    async run(ctx, [sub, a, b]) {
+      const { server, sender } = ctx;
+      if (!sub || sub === 'list') {
+        for (const w of server.worlds.list()) {
+          const n = server.playersIn(w).length;
+          const tags = [w === server.worlds.default() ? 'entrada' : '', w.settings.minigame?.type ?? '', w.settings.protected ? 'protegido' : ''].filter(Boolean);
+          ctx.reply(`${w.id} - ${w.meta.name} (${n} online)${tags.length ? ` [${tags.join(', ')}]` : ''}`);
+        }
+        return;
+      }
+      if (sub === 'create' || sub === 'delete') {
+        if (!ctx.admin) return ctx.reply('Você não tem permissão para esse comando.');
+        try {
+          if (sub === 'create') {
+            const w = await server.createWorld(a, { preset: b ?? 'normal' });
+            ctx.reply(`Mundo "${w.id}" criado. Entre com /world ${w.id}.`);
+          } else {
+            await server.deleteWorld(a);
+            ctx.reply(`Mundo "${a}" apagado (cópia em worlds/.lixeira).`);
+          }
+        } catch (err) {
+          ctx.reply(err.message);
+        }
+        return;
+      }
+      if (!sender) return ctx.reply('No console use: /send <jogador> <mundo>');
+      const w = server.worlds.get(sub);
+      if (!w) return ctx.reply(`Mundo "${sub}" não existe. Veja /world list.`);
+      if (w === sender.world) return ctx.reply('Você já está nesse mundo.');
+      await server.sendToWorld(sender, w);
+    },
+  },
+  lobby: {
+    public: true,
+    usage: 'lobby',
+    desc: 'volta para o mundo de entrada',
+    async run(ctx) {
+      if (!ctx.sender) return;
+      const w = ctx.server.worlds.default();
+      if (w === ctx.sender.world) return ctx.sender.teleport(w.spawnPoint() ?? ctx.sender.pos);
+      await ctx.server.sendToWorld(ctx.sender, w);
+    },
+  },
+  send: {
+    usage: 'send <jogador> <mundo>',
+    desc: 'leva um jogador para outro mundo',
+    async run(ctx, [name, id]) {
+      const who = ctx.server.find(name ?? '');
+      const w = ctx.server.worlds.get(id ?? '');
+      if (!who || !w) return ctx.reply('Uso: /send <jogador online> <mundo existente>');
+      await ctx.server.sendToWorld(who, w);
+      ctx.reply(`${who.name} levado para "${w.id}".`);
     },
   },
   resetauth: {
@@ -221,11 +295,20 @@ const COMMANDS = {
   },
 };
 
-/** Executa uma linha de comando (sem a "/"). sender = sessão do jogador ou null para o console. */
-export async function runCommand(server, sender, line) {
-  const [name, ...args] = line.trim().split(/\s+/);
-  const reply = sender ? (m) => sender.system(m) : (m) => server.log.info(m);
-  const cmd = COMMANDS[name?.toLowerCase()];
+const ALIASES = { setspawn: 'setworldspawn', hub: 'lobby', mundo: 'world', mundos: 'world', tell: 'msg', w: 'msg' };
+
+/**
+ * Executa uma linha de comando (sem a "/"). sender = sessão do jogador ou null para o console/painel.
+ * replyTo: para onde vão as respostas (o painel captura); padrão = o jogador ou o log.
+ */
+export async function runCommand(server, sender, line, replyTo = null) {
+  const [raw, ...args] = line.trim().split(/\s+/);
+  const name = ALIASES[raw?.toLowerCase()] ?? raw?.toLowerCase();
+  const reply = replyTo ?? (sender ? (m) => sender.system(m) : (m) => server.log.info(m));
+  // comandos do minigame do mundo do jogador (/ilha, /nota...)
+  const game = sender?.world ? server.games.get(sender.world.id) : null;
+  if (!COMMANDS[name] && game?.onCommand?.(sender, name, args)) return;
+  const cmd = COMMANDS[name];
   const admin = !sender || sender.isOp;
   if (!cmd || (!cmd.public && !admin)) {
     return reply(cmd ? 'Você não tem permissão para esse comando.' : `Comando desconhecido: ${name}. Use /help.`);

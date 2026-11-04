@@ -16,9 +16,25 @@ export const DEFAULTS = {
   gameVersion: '1.1.0',
   strictVersion: true,
 
-  dataDir: './data', // ops.json, bans.json, whitelist.json
+  dataDir: './data', // ops.json, bans.json, whitelist.json, players/, settings.json (o que o painel muda)
+  worldsDir: './worlds', // um mundo por pasta, no formato do jogo
+  defaultWorld: '', // onde os jogadores entram; vazio = "lobby" se existir, senão o primeiro
+
+  admin: {
+    password: '', // vazio = painel desligado (também via ADMIN_PASSWORD)
+    maxUploadMB: 200,
+  },
+
+  // Compatibilidade com o Minecraft Java (fase 3): ligada pelo painel
+  minecraft: {
+    enabled: false,
+    port: 25565,
+  },
+
+  // Primeiro mundo, criado só se não houver nenhum. "dir" também carrega um mundo antigo (versões
+  // anteriores usavam uma pasta só, ./world).
   world: {
-    dir: './world', // pasta no formato do jogo (pode copiar um mundo de user://worlds)
+    dir: './world',
     name: 'Mundo do Servidor',
     seed: '', // vazio = aleatória; texto vira número como no jogo
     mode: 0, // 0 sobrevivência, 1 criativo
@@ -68,7 +84,34 @@ const ENV_KEYS = {
   WORLD_MODE: ['world.mode', Number],
   WORLD_TYPE: ['world.type', Number],
   OPS: ['_ops', (v) => v.split(',').map((s) => s.trim()).filter(Boolean)],
+  ADMIN_PASSWORD: ['admin.password', String],
+  DEFAULT_WORLD: ['defaultWorld', String],
 };
+
+// O que o painel pode mudar em tempo de execução (gravado em data/settings.json, vale sobre tudo).
+export const RUNTIME_KEYS = ['serverName', 'motd', 'maxPlayers', 'password', 'whitelist', 'defaultWorld', 'minecraft'];
+
+export function applySettings(cfg, settings) {
+  for (const k of RUNTIME_KEYS) {
+    if (!(k in settings)) continue;
+    cfg[k] = k === 'minecraft' ? { ...cfg.minecraft, ...settings.minecraft } : settings[k];
+  }
+}
+
+export function loadSettings(cfg) {
+  const file = path.join(cfg.dataDir, 'settings.json');
+  if (!fs.existsSync(file)) return {};
+  return JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+
+export function saveSettings(cfg) {
+  fs.mkdirSync(cfg.dataDir, { recursive: true });
+  const out = {};
+  for (const k of RUNTIME_KEYS) out[k] = cfg[k];
+  const file = path.join(cfg.dataDir, 'settings.json');
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify(out, null, 2));
+  fs.renameSync(`${file}.tmp`, file);
+}
 
 export function applyEnv(cfg, env) {
   for (const [name, [key, conv]] of Object.entries(ENV_KEYS)) {
@@ -91,7 +134,13 @@ export function loadConfig(file = process.env.VOXELION_CONFIG ?? 'config.json') 
   applyEnv(cfg, process.env);
   const base = path.dirname(abs);
   cfg.dataDir = path.resolve(base, cfg.dataDir);
+  cfg.worldsDir = path.resolve(base, cfg.worldsDir);
   cfg.world.dir = path.resolve(base, cfg.world.dir);
   cfg._file = fs.existsSync(abs) ? abs : null;
-  return cfg;
+  return cfg; // o data/settings.json (painel) é aplicado pelo GameServer ao iniciar
+}
+
+/** Cópia profunda dos padrões (testes e quem monta a config sem arquivo). */
+export function defaultConfig(over = {}) {
+  return merge(structuredClone(DEFAULTS), over);
 }

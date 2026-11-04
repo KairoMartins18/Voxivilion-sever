@@ -26,7 +26,8 @@ async function writeAtomic(file, data) {
 }
 
 export class World {
-  constructor(dir, meta, log) {
+  constructor(dir, meta, log, id = path.basename(dir)) {
+    this.id = id;
     this.dir = dir;
     this.meta = meta;
     this.log = log;
@@ -57,14 +58,14 @@ export class World {
         created: now,
         game_version: opts.gameVersion,
         gen_version: GEN_VERSION,
+        ...(opts.extraMeta ?? {}), // presets: terrain_enabled false (vazio), server: {...}
       };
       await fsp.mkdir(path.join(dir, 'regions'), { recursive: true });
       await writeAtomic(metaFile, JSON.stringify(meta, null, '\t'));
       log.info(`Mundo novo "${meta.name}" criado em ${dir} (seed ${meta.seed})`);
     }
     await fsp.mkdir(path.join(dir, 'regions'), { recursive: true });
-    await fsp.mkdir(path.join(dir, 'players'), { recursive: true });
-    const world = new World(dir, meta, log);
+    const world = new World(dir, meta, log, opts.id);
     world._warnAboutBaseRegions();
     return world;
   }
@@ -79,10 +80,25 @@ export class World {
     }
   }
 
+  /**
+   * Configuração do servidor para este mundo (fica em meta.json, chave "server"; o jogo ignora):
+   * protected (só ops editam), voidY (abaixo disso volta ao spawn), portals, minigame.
+   */
+  get settings() {
+    if (!this.meta.server || typeof this.meta.server !== 'object') this.meta.server = {};
+    return this.meta.server;
+  }
+
+  /** O servidor conhece todos os blocos (mundo sem terreno gerado: vazio, lobby, minigames). */
+  get serverOwnsTerrain() {
+    return this.meta.terrain_enabled === false && !this.meta.imported;
+  }
+
   /** Dados que o cliente precisa para gerar o mesmo terreno. */
   publicMeta() {
     const m = this.meta;
     const out = {
+      id: this.id,
       name: m.name,
       seed: m.seed,
       mode: m.mode ?? 1,
@@ -107,6 +123,46 @@ export class World {
   setSpawn(p) {
     this.meta.server_spawn = p;
     this.metaDirty = true;
+  }
+
+  /** Preenche uma caixa (inclusiva) com um bloco. Para presets e minigames; devolve quantos mudou. */
+  async fill(x0, y0, z0, x1, y1, z1, name) {
+    let n = 0;
+    for (let x = Math.min(x0, x1); x <= Math.max(x0, x1); x++) {
+      for (let y = Math.min(y0, y1); y <= Math.max(y0, y1); y++) {
+        for (let z = Math.min(z0, z1); z <= Math.max(z0, z1); z++) {
+          if (await this.setBlock(x, y, z, name)) n++;
+        }
+      }
+    }
+    return n;
+  }
+
+  /** Blocos alterados dentro da caixa (inclusiva): [[x, y, z, nome], ...]. */
+  async modsInBox(x0, y0, z0, x1, y1, z1) {
+    const out = [];
+    for (let cx = chunkOf(Math.min(x0, x1)); cx <= chunkOf(Math.max(x0, x1)); cx++) {
+      for (let cz = chunkOf(Math.min(z0, z1)); cz <= chunkOf(Math.max(z0, z1)); cz++) {
+        const reg = await this.region(regionOf(cx), regionOf(cz));
+        for (const [cell, name] of reg.mods.get(chunkKey(cx, cz)) ?? []) {
+          const [lx, y, lz] = unpackCell(cell);
+          const x = cx * 16 + lx;
+          const z = cz * 16 + lz;
+          if (x >= Math.min(x0, x1) && x <= Math.max(x0, x1) && y >= Math.min(y0, y1) && y <= Math.max(y0, y1) && z >= Math.min(z0, z1) && z <= Math.max(z0, z1)) {
+            out.push([x, y, z, name]);
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Arquivos de região no disco e o tamanho total (para o painel). */
+  async diskUsage() {
+    const files = await fsp.readdir(path.join(this.dir, 'regions')).catch(() => []);
+    let bytes = 0;
+    for (const f of files) bytes += (await fsp.stat(path.join(this.dir, 'regions', f)).catch(() => ({ size: 0 }))).size;
+    return { regions: files.length, bytes };
   }
 
   // ---------------------------------------------------------------------------

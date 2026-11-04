@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import WebSocket from 'ws';
-import { DEFAULTS, applyEnv } from '../src/config.js';
+import { DEFAULTS, applyEnv, defaultConfig } from '../src/config.js';
 import { PROTOCOL_VERSION } from '../src/constants.js';
 import { createLogger } from '../src/log.js';
 import { GameServer } from '../src/server.js';
@@ -12,16 +12,17 @@ import { GameServer } from '../src/server.js';
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'voxelion-test-'));
 
 function makeConfig(extra = {}) {
-  return {
-    ...DEFAULTS,
+  return defaultConfig({
     host: '127.0.0.1',
     port: 0,
     dataDir: path.join(tmp, 'data'),
-    world: { ...DEFAULTS.world, dir: path.join(tmp, 'world'), seed: '123' },
+    worldsDir: path.join(tmp, 'worlds'),
+    world: { dir: path.join(tmp, 'world'), seed: '123' },
     autosaveSeconds: 3600,
     motd: '',
+    admin: { password: 'segredo-de-teste' },
     ...extra,
-  };
+  });
 }
 
 /** Cliente de teste: guarda as mensagens e espera por um tipo. */

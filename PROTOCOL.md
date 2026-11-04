@@ -45,6 +45,10 @@ Servidor → cliente:
 }
 ```
 
+- O `welcome` também traz `epoch`, `spawn` (o spawn do mundo ou `null`) e `worlds: [{id, name}]`,
+  e `world.id` diz em qual mundo você está. Todo login começa no mundo de entrada (lobby).
+- Mundos com `terrain_enabled: false` (lobby, minigames, "Vazio") não geram terreno: tudo o que
+  existe vem nas mensagens `chunk`.
 - `you.p == null`: jogador novo num mundo sem spawn definido. O cliente acha o chão como num mundo
   novo e manda a posição no primeiro `move`.
 - `you.data`: o que o cliente mandou por último em `data` (inventário, vida...).
@@ -56,6 +60,7 @@ Se o login falhar, chega `{ "t": "kick", "reason": "..." }` e a conexão fecha.
 | t | campos | uso |
 |---|---|---|
 | `move` | `p: [x,y,z]`, `r: [yaw,pitch]`, `f: int` | posição dos pés, ~10–20 vezes/s. Mande uma logo após o `welcome` (os pedidos de chunk são conferidos contra ela). `f`: bit 0 = voando |
+| `ready` | `epoch` | depois de um `world`: a cena do mundo novo está montada. Até ele, o servidor descarta edições, movimentos e pedidos de chunk (são do mundo anterior) |
 | `respawn` | `p: [x,y,z]` | renasceu: aceito só perto do `spawn` salvo em `data`, do spawn do servidor ou da primeira posição; senão vem `teleport` de volta |
 | `want` | `c: [[cx,cz], ...]` (até 256) | pede as alterações dos chunks ao carregá-los. Só chunks até `viewDistance + 2` do jogador |
 | `block` | `x, y, z, b: "nome"` | quebrar = `b: "air"` |
@@ -82,6 +87,10 @@ Se o login falhar, chega `{ "t": "kick", "reason": "..." }` e a conexão fecha.
 | `chat` | `m`, `from?`, `id?`, `sys?`, `private?` | `sys: true` = mensagem do sistema |
 | `time` | `v: 0..1` | hora do dia (a cada 10 s e após `/time`). Igual a `time_of_day` do jogo |
 | `op` | `v: bool` | ganhou/perdeu permissão de admin |
+| `world` | os mesmos campos do `welcome` (sem `token`) | o servidor levou você para outro mundo (portal, `/world`, painel, minigame). Recarregue a cena com esses dados e responda `ready` com o `epoch` |
+| `spawn` | `p: [x,y,z]` | o spawn do mundo mudou (`/setworldspawn`) |
+| `hud` | `title, lines: [texto]` ou `clear: true` | placar na lateral (minigames) |
+| `title` | `text, sub, time` | título grande no meio da tela por `time` segundos |
 | `error` | `m, ref` | mensagem inválida (`ref` = tipo que causou). Erros demais derrubam a conexão |
 | `kick` | `reason` | vai ser desconectado |
 | `pong` | `n` | |

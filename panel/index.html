@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Painel do servidor Voxelion</title>
+  <link rel="stylesheet" href="/admin/style.css">
+</head>
+<body>
+  <div id="login" class="login hidden">
+    <form id="login-form" class="card login-card">
+      <h1>Painel Voxelion</h1>
+      <p class="muted" id="login-server"></p>
+      <label>Senha do painel
+        <input type="password" id="login-password" autocomplete="current-password" required autofocus>
+      </label>
+      <button type="submit" class="primary">Entrar</button>
+      <p class="error" id="login-error"></p>
+    </form>
+  </div>
+
+  <div id="disabled" class="login hidden">
+    <div class="card login-card">
+      <h1>Painel desligado</h1>
+      <p>Defina uma senha para o painel e reinicie o servidor:</p>
+      <ul>
+        <li>variável de ambiente <code>ADMIN_PASSWORD</code> (Railway, Fly.io, Render), ou</li>
+        <li><code>"admin": { "password": "..." }</code> no <code>config.json</code>.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div id="app" class="app hidden">
+    <nav class="side">
+      <div class="brand"><span class="logo"></span><span id="server-name">Voxelion</span></div>
+      <button data-tab="overview" class="active">Visão geral</button>
+      <button data-tab="players">Jogadores</button>
+      <button data-tab="worlds">Mundos</button>
+      <button data-tab="minigames">Minigames</button>
+      <button data-tab="moderation">Moderação</button>
+      <button data-tab="console">Console</button>
+      <button data-tab="settings">Configurações</button>
+      <div class="grow"></div>
+      <button id="logout" class="ghost">Sair</button>
+    </nav>
+    <main>
+      <div id="toast" class="toast hidden"></div>
+      <section id="tab-overview"></section>
+      <section id="tab-players" class="hidden"></section>
+      <section id="tab-worlds" class="hidden"></section>
+      <section id="tab-minigames" class="hidden"></section>
+      <section id="tab-moderation" class="hidden"></section>
+      <section id="tab-console" class="hidden">
+        <h2>Console</h2>
+        <pre id="log" class="log"></pre>
+        <form id="cmd-form" class="row">
+          <input id="cmd" placeholder="Comando (ex.: list, say Olá, world list, kick Nome)" autocomplete="off">
+          <button class="primary">Executar</button>
+        </form>
+        <pre id="cmd-out" class="cmd-out"></pre>
+      </section>
+      <section id="tab-settings" class="hidden"></section>
+    </main>
+  </div>
+  <script src="/admin/app.js" type="module"></script>
+</body>
+</html>

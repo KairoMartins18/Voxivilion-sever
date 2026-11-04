@@ -1,0 +1,589 @@
+// Painel de administração do servidor Voxelion. Sem dependências: fala com /api/admin/*.
+// Tudo o que vem do servidor entra na página como texto (textContent), nunca como HTML.
+
+const $ = (sel) => document.querySelector(sel);
+
+// replaceChildren do navegador escreve "null" para itens nulos; aqui eles são só pulados
+// (as telas montam listas com partes condicionais: cond ? h(...) : null)
+const nativeReplace = Element.prototype.replaceChildren;
+Element.prototype.replaceChildren = function (...kids) {
+  return nativeReplace.apply(this, kids.flat().filter((k) => k !== null && k !== undefined && k !== false));
+};
+
+/** Cria um elemento: h('button', { class: 'x', onclick }, 'texto', filho...) */
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs ?? {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className = v;
+    else if (k === 'value') el.value = v;
+    else if (k === 'checked') el.checked = !!v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of kids.flat()) if (c !== null && c !== undefined && c !== false) el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  return el;
+}
+
+async function api(path, { method = 'GET', body, raw } = {}) {
+  const res = await fetch(`/api/admin${path}`, {
+    method,
+    headers: { 'x-voxelion-admin': '1', ...(body !== undefined && !raw ? { 'content-type': 'application/json' } : {}) },
+    body: raw ?? (body !== undefined ? JSON.stringify(body) : undefined),
+    credentials: 'same-origin',
+  });
+  const data = res.headers.get('content-type')?.includes('json') ? await res.json() : null;
+  if (res.status === 401 && path !== '/login') {
+    showLogin();
+    throw new Error('Sessão expirada: entre de novo.');
+  }
+  if (!res.ok) throw new Error(data?.error ?? `Erro ${res.status}`);
+  return data;
+}
+
+let toastT;
+function toast(msg, err = false) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.className = `toast${err ? ' err' : ''}`;
+  clearTimeout(toastT);
+  toastT = setTimeout(() => t.classList.add('hidden'), err ? 6000 : 3000);
+}
+
+/** Executa uma ação e mostra o resultado (ou o erro) no aviso. */
+async function act(fn, okMsg) {
+  try {
+    const r = await fn();
+    if (okMsg) toast(okMsg);
+    await refresh();
+    return r;
+  } catch (e) {
+    toast(e.message, true);
+    return null;
+  }
+}
+
+const fmtTime = (s) => {
+  const d = Math.floor(s / 86400);
+  const hh = Math.floor((s % 86400) / 3600);
+  const mm = Math.floor((s % 3600) / 60);
+  return d ? `${d}d ${hh}h` : hh ? `${hh}h ${mm}min` : `${mm}min`;
+};
+const fmtBytes = (b) => (b > 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b > 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.round(b / 1e3)} KB`);
+const MODES = ['Sobrevivência', 'Criativo'];
+const GAME_LABEL = { build_battle: 'Build Battle', oneblock: 'OneBlock' };
+
+// ---------------------------------------------------------------------------
+// Login e navegação
+// ---------------------------------------------------------------------------
+
+function showLogin() {
+  $('#app').classList.add('hidden');
+  $('#login').classList.remove('hidden');
+  $('#login-password').focus();
+}
+
+$('#login-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('#login-error').textContent = '';
+  try {
+    await api('/login', { method: 'POST', body: { password: $('#login-password').value } });
+    $('#login-password').value = '';
+    start();
+  } catch (err) {
+    $('#login-error').textContent = err.message;
+  }
+});
+
+$('#logout').addEventListener('click', async () => {
+  await api('/logout', { method: 'POST' }).catch(() => {});
+  location.reload();
+});
+
+let tab = 'overview';
+for (const b of document.querySelectorAll('.side button[data-tab]')) {
+  b.addEventListener('click', () => {
+    tab = b.dataset.tab;
+    for (const o of document.querySelectorAll('.side button[data-tab]')) o.classList.toggle('active', o === b);
+    for (const s of document.querySelectorAll('main section')) s.classList.toggle('hidden', s.id !== `tab-${tab}`);
+    refresh();
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Dados
+// ---------------------------------------------------------------------------
+
+const state = { overview: null, worlds: [], presets: [], settings: null, players: null, lists: null, defaultWorld: '' };
+
+async function refresh() {
+  try {
+    state.overview = await api('/overview');
+    $('#server-name').textContent = state.overview.name;
+    if (['worlds', 'minigames', 'players', 'settings', 'overview'].includes(tab)) {
+      const w = await api('/worlds');
+      state.worlds = w.worlds;
+      state.defaultWorld = w.default;
+    }
+    if (tab === 'players') state.players = await api('/players');
+    if (tab === 'moderation') state.lists = await api('/lists');
+    if (tab === 'settings') state.settings = await api('/settings');
+    render();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+function render() {
+  if (tab === 'overview') renderOverview();
+  if (tab === 'players') renderPlayers();
+  if (tab === 'worlds') renderWorlds();
+  if (tab === 'minigames') renderMinigames();
+  if (tab === 'moderation') renderModeration();
+  if (tab === 'settings') renderSettings();
+}
+
+// Não redesenha enquanto o admin digita (o refresh periódico apagaria o campo)
+const typing = () => document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
+const openDetails = () => new Set([...document.querySelectorAll('details[open]')].map((d) => d.dataset.key));
+
+// ---------------------------------------------------------------------------
+// Visão geral
+// ---------------------------------------------------------------------------
+
+function stat(label, value, extra) {
+  return h('div', { class: 'card stat' }, h('div', { class: 'l' }, label), h('div', { class: 'v' }, value), extra ? h('div', { class: 'muted' }, extra) : null);
+}
+
+function renderOverview() {
+  const o = state.overview;
+  const mc = o.minecraft;
+  const sec = $('#tab-overview');
+  sec.replaceChildren(
+    h('h2', {}, 'Visão geral'),
+    h('div', { class: 'cards' },
+      stat('Jogadores', `${o.players.online}/${o.players.max}`),
+      stat('Mundos', o.worlds, `entrada: ${o.defaultWorld}`),
+      stat('Ligado há', fmtTime(o.uptime)),
+      stat('Memória', `${o.memoryMB} MB`),
+      stat('Minecraft', mc.enabled ? (mc.running ? 'Ligado' : 'Erro') : 'Desligado', mc.enabled ? (mc.running ? `porta ${mc.port}` : mc.error ?? '') : 'modo de compatibilidade'),
+    ),
+    h('div', { class: 'card' }, h('h3', {}, 'Online agora'), playersTable(o.online, false)),
+    h('div', { class: 'card' }, h('h3', {}, 'Mundos'),
+      h('table', {},
+        h('tr', {}, h('th', {}, 'Mundo'), h('th', {}, 'Tipo'), h('th', {}, 'Jogadores')),
+        state.worlds.map((w) => h('tr', {}, h('td', {}, w.name, ' ', h('span', { class: 'muted' }, `(${w.id})`)), h('td', {}, worldTags(w)), h('td', {}, w.players.length))),
+      ),
+    ),
+  );
+}
+
+function worldTags(w) {
+  return [
+    w.id === state.defaultWorld ? h('span', { class: 'tag on' }, 'entrada') : null,
+    w.minigame ? h('span', { class: 'tag accent' }, GAME_LABEL[w.minigame] ?? w.minigame) : null,
+    w.protected ? h('span', { class: 'tag warn' }, 'protegido') : null,
+    h('span', { class: 'tag' }, MODES[w.mode] ?? '?'),
+    h('span', { class: 'tag' }, w.terrain ? (w.imported ? 'importado' : 'terreno gerado') : 'vazio'),
+  ];
+}
+
+// ---------------------------------------------------------------------------
+// Jogadores
+// ---------------------------------------------------------------------------
+
+function playersTable(list, actions) {
+  if (!list.length) return h('p', { class: 'muted' }, 'Ninguém online.');
+  return h('table', {},
+    h('tr', {}, h('th', {}, 'Nome'), h('th', {}, 'Mundo'), h('th', {}, 'Posição'), h('th', {}, 'IP'), actions ? h('th', {}, 'Ações') : null),
+    list.map((p) =>
+      h('tr', {},
+        h('td', {}, p.name, ' ', p.op ? h('span', { class: 'tag accent' }, 'op') : null, p.kind === 'minecraft' ? h('span', { class: 'tag' }, 'Minecraft') : null),
+        h('td', {}, p.world),
+        h('td', { class: 'muted' }, p.pos ? p.pos.join(', ') : '-'),
+        h('td', { class: 'muted' }, p.ip),
+        actions ? h('td', {}, playerActions(p)) : null,
+      ),
+    ),
+  );
+}
+
+function playerActions(p) {
+  const sel = h('select', {}, state.worlds.map((w) => h('option', { value: w.id, selected: w.id === p.world }, w.id)));
+  const post = (action, body = {}) => api(`/players/${p.name}/${action}`, { method: 'POST', body });
+  return h('div', { class: 'row' },
+    sel,
+    h('button', { class: 'small', onclick: () => act(() => post('send', { world: sel.value }), `${p.name} enviado para ${sel.value}`) }, 'Enviar'),
+    h('button', { class: 'small', onclick: () => { const text = prompt(`Mensagem para ${p.name}:`); if (text) act(() => post('message', { text }), 'Mensagem enviada'); } }, 'Mensagem'),
+    h('button', { class: 'small', onclick: () => act(() => post(p.op ? 'deop' : 'op'), p.op ? 'Op removido' : `${p.name} agora é op`) }, p.op ? 'Tirar op' : 'Dar op'),
+    h('button', { class: 'small danger', onclick: () => { const reason = prompt(`Motivo para expulsar ${p.name}:`, ''); if (reason !== null) act(() => post('kick', { reason }), `${p.name} expulso`); } }, 'Expulsar'),
+    h('button', { class: 'small danger', onclick: () => { const reason = prompt(`Banir ${p.name}? Motivo:`, ''); if (reason !== null) act(() => post('ban', { reason }), `${p.name} banido`); } }, 'Banir'),
+  );
+}
+
+function renderPlayers() {
+  if (typing()) return;
+  const { online, known } = state.players;
+  known.sort((a, b) => String(b.lastSeen).localeCompare(String(a.lastSeen)));
+  $('#tab-players').replaceChildren(
+    h('h2', {}, 'Jogadores'),
+    h('div', { class: 'card' }, h('h3', {}, `Online (${online.length})`), playersTable(online, true)),
+    h('div', { class: 'card' }, h('h3', {}, `Já entraram (${known.length})`),
+      h('table', {},
+        h('tr', {}, h('th', {}, 'Nome'), h('th', {}, 'Último mundo'), h('th', {}, 'Visto por último'), h('th', {}, 'Primeira vez')),
+        known.map((k) => h('tr', {}, h('td', {}, k.name), h('td', {}, k.world ?? '-'), h('td', { class: 'muted' }, k.lastSeen ? new Date(k.lastSeen).toLocaleString('pt-BR') : '-'), h('td', { class: 'muted' }, k.firstJoin ? new Date(k.firstJoin).toLocaleDateString('pt-BR') : '-'))),
+      ),
+    ),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Mundos
+// ---------------------------------------------------------------------------
+
+let createPreset = 'normal';
+
+function renderWorlds() {
+  if (typing()) return;
+  const keepOpen = openDetails();
+  $('#tab-worlds').replaceChildren(
+    h('h2', {}, 'Mundos'),
+    h('div', { class: 'grid2' }, state.worlds.map((w) => worldCard(w, keepOpen))),
+    createWorldCard(),
+    uploadCard(),
+  );
+}
+
+function vec(prefix, v) {
+  return ['x', 'y', 'z'].map((a, i) => h('input', { type: 'number', step: 'any', placeholder: a, value: v?.[i] ?? '', 'data-v': `${prefix}${i}` }));
+}
+const readVec = (root, prefix) => [0, 1, 2].map((i) => root.querySelector(`[data-v="${prefix}${i}"]`).value);
+
+function worldCard(w, keepOpen) {
+  const patch = (body, msg) => act(() => api(`/worlds/${w.id}`, { method: 'PATCH', body }), msg);
+  const card = h('div', { class: 'card' });
+  const spawnRow = h('div', { class: 'row' }, ...vec('s', w.spawn), h('button', { class: 'small', onclick: () => patch({ spawn: readVec(card, 's') }, 'Spawn salvo') }, 'Salvar spawn'));
+  const portals = h('div', {}, (w.portals ?? []).map((p, i) => portalRow(w, p, i)));
+  card.append(
+    h('div', { class: 'world-head' },
+      h('div', {}, h('h3', {}, w.name), h('div', { class: 'muted' }, `${w.id} · seed ${w.seed} · ${w.disk.regions} região(ões), ${fmtBytes(w.disk.bytes)}`)),
+      h('div', {}, `${w.players.length} online`),
+    ),
+    h('div', {}, worldTags(w)),
+    h('div', { class: 'row', style: 'margin-top:12px;flex-wrap:wrap' },
+      w.id !== state.defaultWorld ? h('button', { class: 'small', onclick: () => act(() => api('/settings', { method: 'PUT', body: { defaultWorld: w.id } }), `"${w.id}" agora é o mundo de entrada`) }, 'Usar como entrada') : null,
+      h('button', { class: 'small', onclick: () => patch({ protected: !w.protected }, w.protected ? 'Proteção desligada' : 'Mundo protegido: só ops constroem') }, w.protected ? 'Desproteger' : 'Proteger'),
+      h('select', { class: 'small', onchange: (e) => patch({ mode: Number(e.target.value) }, 'Modo alterado (quem está lá recarrega)') }, MODES.map((m, i) => h('option', { value: i, selected: w.mode === i }, m))),
+      h('a', { href: `/api/admin/worlds/${w.id}/download` }, h('button', { class: 'small' }, 'Baixar .zip')),
+      h('button', { class: 'small danger', onclick: () => confirm(`Apagar o mundo "${w.name}"? (Fica uma cópia em worlds/.lixeira)`) && act(() => api(`/worlds/${w.id}`, { method: 'DELETE' }), 'Mundo apagado') }, 'Apagar'),
+    ),
+    h('details', { 'data-key': `spawn-${w.id}`, open: keepOpen.has(`spawn-${w.id}`) },
+      h('summary', {}, 'Spawn, vazio e nome'),
+      h('label', {}, 'Ponto de nascimento (vazio = o jogo acha o chão)'), spawnRow,
+      h('div', { class: 'form', style: 'margin-top:10px' },
+        h('label', {}, 'Nome', h('input', { value: w.name, 'data-f': 'name' })),
+        h('label', {}, 'Abaixo de Y volta ao spawn', h('input', { type: 'number', value: w.voidY ?? '', placeholder: 'desligado', 'data-f': 'voidY' })),
+        h('button', { onclick: () => patch({ name: card.querySelector('[data-f=name]').value, voidY: card.querySelector('[data-f=voidY]').value }, 'Salvo') }, 'Salvar'),
+      ),
+    ),
+    h('details', { 'data-key': `portals-${w.id}`, open: keepOpen.has(`portals-${w.id}`) },
+      h('summary', {}, `Portais (${(w.portals ?? []).length})`),
+      h('p', { class: 'muted' }, 'Quem entra na caixa (min/max) vai para o mundo de destino.'),
+      portals,
+      h('div', { class: 'row' },
+        h('button', { class: 'small', onclick: () => { portals.append(portalRow(w, { label: '', target: '', min: w.spawn ?? [0, 64, 0], max: w.spawn ?? [0, 64, 0] }, portals.children.length)); } }, '+ Portal'),
+        h('button', { class: 'small primary', onclick: () => patch({ portals: [...portals.children].map(readPortal) }, 'Portais salvos') }, 'Salvar portais'),
+      ),
+    ),
+    h('details', { 'data-key': `replace-${w.id}`, open: keepOpen.has(`replace-${w.id}`) },
+      h('summary', {}, 'Substituir por um .zip'),
+      uploadForm(w.id, true),
+    ),
+  );
+  return card;
+}
+
+function portalRow(w, p, i) {
+  const targets = state.worlds.filter((o) => o.id !== w.id);
+  return h('div', { class: 'form portal', style: 'margin-bottom:10px' },
+    h('label', {}, 'Nome', h('input', { value: p.label ?? '', 'data-p': 'label' })),
+    h('label', {}, 'Destino', h('select', { 'data-p': 'target' }, h('option', { value: '' }, '(nenhum)'), targets.map((o) => h('option', { value: o.id, selected: o.id === p.target }, o.id)))),
+    h('label', {}, 'Min (x y z)', h('input', { value: (p.min ?? []).join(' '), 'data-p': 'min' })),
+    h('label', {}, 'Max (x y z)', h('input', { value: (p.max ?? []).join(' '), 'data-p': 'max' })),
+    h('button', { class: 'small danger', onclick: (e) => e.target.closest('.portal').remove() }, 'Remover'),
+  );
+}
+
+function readPortal(row) {
+  const v = (k) => row.querySelector(`[data-p=${k}]`).value;
+  const nums = (k) => v(k).trim().split(/[\s,;]+/).map(Number);
+  return { label: v('label'), target: v('target'), min: nums('min'), max: nums('max') };
+}
+
+function createWorldCard() {
+  const card = h('div', { class: 'card' }, h('h3', {}, 'Novo mundo'));
+  const grid = h('div', { class: 'grid2', style: 'margin-bottom:14px' });
+  const draw = () =>
+    grid.replaceChildren(
+      ...state.presets.map((p) =>
+        h('div', { class: `preset${p.id === createPreset ? ' sel' : ''}`, onclick: () => { createPreset = p.id; draw(); } }, h('b', {}, p.label, p.minigame ? ' 🎮' : ''), h('span', {}, p.description)),
+      ),
+    );
+  draw();
+  const id = h('input', { placeholder: 'ex.: lobby, build, oneblock', pattern: '[a-z0-9_-]{1,32}' });
+  const name = h('input', { placeholder: 'Nome que aparece no jogo' });
+  const seed = h('input', { placeholder: 'vazio = aleatória' });
+  const mode = h('select', {}, h('option', { value: '' }, 'Padrão do preset'), MODES.map((m, i) => h('option', { value: i }, m)));
+  card.append(
+    grid,
+    h('div', { class: 'form' },
+      h('label', {}, 'Id (pasta)', id),
+      h('label', {}, 'Nome', name),
+      h('label', {}, 'Seed (mundos com terreno)', seed),
+      h('label', {}, 'Modo', mode),
+      h('button', { class: 'primary', onclick: () => act(() => api('/worlds', { method: 'POST', body: { id: id.value.trim(), preset: createPreset, name: name.value.trim(), seed: seed.value, mode: mode.value } }), 'Mundo criado') }, 'Criar mundo'),
+    ),
+  );
+  return card;
+}
+
+function uploadForm(fixedId, replace) {
+  const id = h('input', { placeholder: 'id do mundo', value: fixedId ?? '', disabled: !!fixedId });
+  const file = h('input', { type: 'file', accept: '.zip,application/zip' });
+  const lobby = h('input', { type: 'checkbox' });
+  const status = h('span', { class: 'muted' });
+  const btn = h('button', { class: 'primary' }, replace ? 'Substituir' : 'Enviar');
+  btn.addEventListener('click', async () => {
+    const f = file.files[0];
+    if (!f) return toast('Escolha um arquivo .zip.', true);
+    if (replace && !confirm('Substituir este mundo? O atual vai para worlds/.lixeira.')) return;
+    btn.disabled = true;
+    status.textContent = `Enviando ${fmtBytes(f.size)}...`;
+    const q = new URLSearchParams({ id: (fixedId ?? id.value).trim(), replace: replace ? '1' : '0', lobby: lobby.checked ? '1' : '0' });
+    await act(() => api(`/worlds/import?${q}`, { method: 'POST', raw: f }), 'Mundo enviado');
+    btn.disabled = false;
+    status.textContent = '';
+  });
+  return h('div', { class: 'form' },
+    fixedId ? null : h('label', {}, 'Id (pasta)', id),
+    h('label', {}, 'Arquivo .zip', file),
+    h('label', { class: 'check' }, lobby, 'Usar como lobby (entrada, protegido)'),
+    btn,
+    status,
+  );
+}
+
+function uploadCard() {
+  return h('div', { class: 'card' },
+    h('h3', {}, 'Enviar mundo (.zip)'),
+    h('p', { class: 'muted' },
+      'Zipe a pasta de um mundo do jogo (Windows: %APPDATA%\\Godot\\app_userdata\\Voxelion\\worlds\\<mundo>). ',
+      'Bom para um lobby feito no singleplayer: construa lá, zipe e envie aqui marcando "usar como lobby".'),
+    uploadForm(null, false),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Minigames
+// ---------------------------------------------------------------------------
+
+function renderMinigames() {
+  if (typing()) return;
+  const keepOpen = openDetails();
+  const games = state.worlds.filter((w) => w.minigame);
+  const quick = (preset, id, label) =>
+    h('button', { onclick: () => act(() => api('/worlds', { method: 'POST', body: { id, preset } }), `Mundo "${id}" criado`) }, `Criar ${label}`);
+  $('#tab-minigames').replaceChildren(
+    h('h2', {}, 'Minigames'),
+    h('div', { class: 'card' },
+      h('h3', {}, 'Presets prontos'),
+      h('p', { class: 'muted' }, 'Cada um cria um mundo com o mapa e as regras do jogo. Ligue um portal no lobby para ele (aba Mundos).'),
+      h('div', { class: 'row' }, quick('build_battle', uniqueId('build'), 'Build Battle'), quick('oneblock', uniqueId('oneblock'), 'OneBlock'), quick('lobby', uniqueId('lobby'), 'Lobby com portais')),
+    ),
+    games.length ? null : h('p', { class: 'muted' }, 'Nenhum mundo com minigame ainda.'),
+    h('div', { class: 'grid2' }, games.map((w) => gameCard(w, keepOpen))),
+  );
+}
+
+function uniqueId(base) {
+  const ids = new Set(state.worlds.map((w) => w.id));
+  if (!ids.has(base)) return base;
+  let i = 2;
+  while (ids.has(`${base}${i}`)) i++;
+  return `${base}${i}`;
+}
+
+function gameCard(w, keepOpen) {
+  const g = w.game ?? {};
+  const card = h('div', { class: 'card' });
+  const info = [];
+  if (w.minigame === 'build_battle') {
+    const label = { waiting: 'Aguardando jogadores', countdown: 'Contagem', building: 'Construindo', voting: 'Votação', results: 'Resultado' };
+    info.push(h('p', {}, `Estado: ${label[g.state] ?? g.state}`, g.theme ? ` · tema "${g.theme}"` : '', g.timeLeft ? ` · ${g.timeLeft} s` : ''));
+    info.push(h('p', { class: 'muted' }, `${g.plots} lotes · construindo: ${(g.builders ?? []).join(', ') || '-'}`));
+    if (g.lastResults) info.push(h('p', { class: 'muted' }, `Última rodada ("${g.lastResults.theme}"): `, g.lastResults.scores.slice(0, 3).map((s, i) => `${i + 1}º ${s.name} (${s.avg})`).join(' · ')));
+  }
+  if (w.minigame === 'oneblock') {
+    const isl = g.islands ?? [];
+    info.push(isl.length
+      ? h('table', {}, h('tr', {}, h('th', {}, 'Jogador'), h('th', {}, 'Blocos'), h('th', {}, 'Fase')), isl.slice(0, 10).map((i) => h('tr', {}, h('td', {}, i.name), h('td', {}, i.broken), h('td', {}, i.phase))))
+      : h('p', { class: 'muted' }, 'Ninguém jogou ainda.'));
+  }
+  const cfg = w.gameConfig ?? {};
+  const fields = Object.entries(cfg).map(([k, v]) =>
+    Array.isArray(v)
+      ? h('label', { style: 'grid-column:1/-1' }, labelOf(k), h('textarea', { 'data-g': k }, v.join('\n')))
+      : h('label', {}, labelOf(k), h('input', { type: typeof v === 'number' ? 'number' : 'text', value: v, 'data-g': k })),
+  );
+  card.append(
+    h('div', { class: 'world-head' }, h('div', {}, h('h3', {}, w.name), h('div', { class: 'muted' }, `${GAME_LABEL[w.minigame]} · ${w.id}`)), h('div', {}, `${w.players.length} jogando`)),
+    ...info,
+    h('div', { class: 'row' },
+      w.minigame === 'build_battle' ? h('button', { class: 'small primary', onclick: () => act(() => api(`/worlds/${w.id}/game`, { method: 'POST', body: { action: 'start' } }), 'Rodada iniciada') }, 'Começar agora') : null,
+      h('button', { class: 'small', onclick: () => confirm('Reiniciar o minigame? A rodada atual é perdida.') && act(() => api(`/worlds/${w.id}/game`, { method: 'POST', body: { action: 'restart' } }), 'Minigame reiniciado') }, 'Reiniciar'),
+    ),
+    h('details', { 'data-key': `game-${w.id}`, open: keepOpen.has(`game-${w.id}`) },
+      h('summary', {}, 'Opções'),
+      h('div', { class: 'form' }, fields,
+        h('button', { class: 'primary', onclick: () => {
+          const gameConfig = {};
+          for (const el of card.querySelectorAll('[data-g]')) gameConfig[el.dataset.g] = el.tagName === 'TEXTAREA' ? el.value.split('\n') : el.value;
+          act(() => api(`/worlds/${w.id}`, { method: 'PATCH', body: { gameConfig } }), 'Opções salvas (minigame reiniciado)');
+        } }, 'Salvar opções'),
+      ),
+    ),
+  );
+  return card;
+}
+
+const LABELS = {
+  minPlayers: 'Jogadores para começar', countdownSeconds: 'Contagem (s)', buildSeconds: 'Tempo de construção (s)',
+  voteSeconds: 'Votação por lote (s)', resultsSeconds: 'Resultado (s)', themes: 'Temas (um por linha)',
+  plotSize: 'Tamanho do lote', floorY: 'Altura do chão', plotHeight: 'Altura máxima do lote', floorBlock: 'Bloco do chão',
+  spacing: 'Distância entre ilhas', perRow: 'Ilhas por fileira', regenDelayMs: 'Volta do bloco (ms)',
+};
+const labelOf = (k) => LABELS[k] ?? k;
+
+// ---------------------------------------------------------------------------
+// Moderação
+// ---------------------------------------------------------------------------
+
+function renderModeration() {
+  if (typing()) return;
+  const L = state.lists;
+  const box = (key, title, hint, withReason) => {
+    const input = h('input', { placeholder: key === 'ipBans' ? 'IP' : 'Nome do jogador' });
+    const reason = withReason ? h('input', { placeholder: 'Motivo (opcional)' }) : null;
+    const post = (action, k, r) => act(() => api(`/lists/${key}`, { method: 'POST', body: { action, key: k, reason: r } }), action === 'add' ? 'Adicionado' : 'Removido');
+    return h('div', { class: 'card' },
+      h('h3', {}, `${title} (${L[key].length})`),
+      hint ? h('p', { class: 'muted' }, hint) : null,
+      h('div', { class: 'row' }, input, reason, h('button', { class: 'primary', onclick: () => input.value.trim() && post('add', input.value.trim(), reason?.value) }, 'Adicionar')),
+      h('table', {}, L[key].map((it) => h('tr', {}, h('td', {}, it.name ?? it.key), h('td', { class: 'muted' }, it.reason ?? ''), h('td', { class: 'muted' }, it.at ? new Date(it.at).toLocaleDateString('pt-BR') : ''), h('td', {}, h('button', { class: 'small danger', onclick: () => post('remove', it.key) }, 'Remover'))))),
+    );
+  };
+  const wl = h('input', { type: 'checkbox', checked: L.whitelistOn, onchange: (e) => act(() => api('/settings', { method: 'PUT', body: { whitelist: e.target.checked } }), e.target.checked ? 'Whitelist ligada' : 'Whitelist desligada') });
+  $('#tab-moderation').replaceChildren(
+    h('h2', {}, 'Moderação'),
+    h('div', { class: 'grid2' },
+      box('ops', 'Administradores (ops)', 'Constroem em mundos protegidos e usam todos os comandos.'),
+      box('bans', 'Banidos', null, true),
+      box('ipBans', 'IPs banidos', null, true),
+      h('div', {}, h('label', { class: 'check', style: 'margin-bottom:10px' }, wl, 'Whitelist ligada (só quem está na lista entra)'), box('whitelist', 'Whitelist')),
+    ),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Console
+// ---------------------------------------------------------------------------
+
+function startLogs() {
+  const log = $('#log');
+  const es = new EventSource('/api/admin/logs');
+  es.onmessage = (e) => {
+    const line = JSON.parse(e.data);
+    const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 30;
+    const level = line.match(/\] \[(\w+)\]/)?.[1] ?? '';
+    log.append(h('span', { class: level }, `${line}\n`));
+    while (log.childNodes.length > 1000) log.firstChild.remove();
+    if (atBottom) log.scrollTop = log.scrollHeight;
+  };
+}
+
+$('#cmd-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const line = $('#cmd').value.trim();
+  if (!line) return;
+  try {
+    const r = await api('/command', { method: 'POST', body: { line } });
+    $('#cmd-out').textContent = r.output.join('\n') || '(sem resposta)';
+    $('#cmd').value = '';
+  } catch (err) {
+    $('#cmd-out').textContent = err.message;
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Configurações
+// ---------------------------------------------------------------------------
+
+function renderSettings() {
+  if (typing()) return;
+  const s = state.settings;
+  const mc = state.overview.minecraft;
+  const f = (k, label, type = 'text', extra = {}) => h('label', {}, label, h('input', { type, value: s[k], 'data-s': k, ...extra }));
+  const card = h('div', { class: 'card' },
+    h('h3', {}, 'Servidor'),
+    h('div', { class: 'form' },
+      f('serverName', 'Nome do servidor'),
+      f('motd', 'Mensagem de boas-vindas'),
+      f('maxPlayers', 'Máximo de jogadores', 'number', { min: 1, max: 500 }),
+      f('password', 'Senha para entrar (vazio = aberto)', 'text'),
+      h('label', {}, 'Mundo de entrada', h('select', { 'data-s': 'defaultWorld' }, h('option', { value: '' }, '(automático: lobby ou o primeiro)'), s.worlds.map((id) => h('option', { value: id, selected: id === s.defaultWorld }, id)))),
+      h('button', { class: 'primary', onclick: () => {
+        const body = {};
+        for (const el of card.querySelectorAll('[data-s]')) body[el.dataset.s] = el.value;
+        act(() => api('/settings', { method: 'PUT', body }), 'Configurações salvas');
+      } }, 'Salvar'),
+    ),
+  );
+  const mcOn = h('input', { type: 'checkbox', checked: s.minecraft.enabled });
+  const mcPort = h('input', { type: 'number', value: s.minecraft.port, min: 1, max: 65535 });
+  const mcCard = h('div', { class: 'card' },
+    h('h3', {}, 'Compatibilidade com Minecraft ', h('span', { class: 'tag warn' }, 'em construção')),
+    h('p', { class: 'muted' },
+      'Com o modo ligado, jogadores do Minecraft Java (offline-mode) vão entrar nos mundos vazios deste servidor ',
+      '(lobby e minigames) junto com os jogadores do Voxelion. Mundos com terreno gerado pelo jogo não aparecem para eles.'),
+    mc.implemented ? null : h('p', {}, h('span', { class: 'tag warn' }, 'Ainda não funciona'), ' A ponte com o Minecraft é a próxima etapa: por enquanto esta opção só fica salva.'),
+    h('label', { class: 'check' }, mcOn, 'Modo de compatibilidade ligado'),
+    h('div', { class: 'form', style: 'margin-top:10px' },
+      h('label', {}, 'Porta (TCP) para o Minecraft', mcPort),
+      h('button', { class: 'primary', onclick: () => act(() => api('/settings', { method: 'PUT', body: { minecraft: { enabled: mcOn.checked, port: Number(mcPort.value) } } }), 'Compatibilidade atualizada') }, 'Aplicar'),
+    ),
+    h('p', {}, 'Estado: ', mc.enabled ? (mc.running ? h('span', { class: 'tag on' }, `ouvindo na porta ${mc.port}`) : h('span', { class: 'tag warn' }, mc.error ?? 'não iniciou')) : h('span', { class: 'tag' }, 'desligado'), mc.version ? ` · Minecraft ${mc.version}` : ''),
+  );
+  $('#tab-settings').replaceChildren(h('h2', {}, 'Configurações'), card, mcCard);
+}
+
+// ---------------------------------------------------------------------------
+
+let started = false;
+async function start() {
+  $('#login').classList.add('hidden');
+  $('#app').classList.remove('hidden');
+  if (started) return refresh();
+  started = true;
+  state.presets = (await api('/presets')).presets;
+  startLogs();
+  await refresh();
+  setInterval(refresh, 4000);
+}
+
+(async () => {
+  const info = await fetch('/api/admin/info').then((r) => r.json());
+  $('#login-server').textContent = info.name;
+  if (!info.enabled) return $('#disabled').classList.remove('hidden');
+  if (info.authed) start();
+  else showLogin();
+})();

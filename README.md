@@ -6,8 +6,12 @@ Servidor multiplayer dedicado do Voxelion, em Node.js. Os jogadores se conectam 
   foi **alterado**: blocos, pinturas, posições, chat e o estado de cada jogador.
 - O mundo fica no **mesmo formato do jogo** (`meta.json` + `regions/r.X.Z.vrg`). Dá para levar um
   mundo do singleplayer para o servidor e trazer o do servidor de volta.
-- Tem console de admin, ops, bans (por nome e por IP), whitelist, senha opcional, autosave,
-  limites contra flood e um `GET /status` para listas de servidores.
+- **Vários mundos** (`worlds/<id>/`), com lobby, portais entre eles e `/world <id>`.
+- **Painel de administração** web em `/admin`: jogadores, mundos (criar por preset, enviar e
+  baixar `.zip`, spawn, portais, proteção), minigames, moderação, console ao vivo e configurações.
+- **Minigames prontos:** Build Battle e OneBlock, cada um no seu mundo.
+- Ops, bans (por nome e por IP), whitelist, senha opcional, autosave, limites contra flood e
+  `GET /status` para listas de servidores.
 
 O protocolo está em [PROTOCOL.md](PROTOCOL.md). No jogo: menu inicial → **Multiplayer**. Digite
 o endereço (`meuservidor.fly.dev` vira `wss://`; `192.168.0.10` ou `localhost` vira `ws://...:7777`),
@@ -23,19 +27,53 @@ cp config.example.json config.json   # opcional; sem ele, valem os padrões
 npm start
 ```
 
-Na primeira execução é criado um mundo novo em `./world`. Para usar um mundo existente do jogo,
-copie a pasta dele (Windows: `%APPDATA%\Godot\app_userdata\Voxelion\worlds\<mundo>`) para `./world`
-**com o servidor desligado**.
+Na primeira execução é criado um mundo normal em `./worlds/world`. Uma pasta `./world` de versões
+anteriores continua sendo carregada, e os jogadores mantêm o token e a posição.
 
 Testes: `npm test`.
+
+## Painel de administração
+
+Defina uma senha e abra `http://<servidor>:7777/admin`:
+
+```sh
+ADMIN_PASSWORD=uma-senha-forte npm start     # ou "admin": { "password": "..." } no config.json
+```
+
+Sem senha, o painel fica desligado. O que for mudado nele (nome, MOTD, vagas, senha, whitelist,
+mundo de entrada) é gravado em `data/settings.json` e vale sobre o `config.json`.
+
+### Mundos e lobby
+
+- **Novo mundo:** escolha um preset: *Mundo normal*, *Superplano*, *Vazio* (só uma plataforma),
+  *Lobby* (praça protegida com 3 portais), *Build Battle* ou *OneBlock*.
+- **Lobby personalizado:** construa no singleplayer, zipe a pasta do mundo e envie em *Mundos →
+  Enviar mundo (.zip)* marcando **usar como lobby**. Ele vira o mundo de entrada e fica protegido
+  (só ops constroem). Depois ajuste o spawn (ou use `/setworldspawn` lá dentro) e os portais.
+- **Portais:** caixas (min/max) que levam a outro mundo quando o jogador entra nelas.
+- Todo login começa no **mundo de entrada**; em cada mundo vale a última posição e o inventário
+  daquele mundo.
+- Apagar ou substituir um mundo guarda o anterior em `worlds/.lixeira/`.
+- No `.zip` só entram `meta.json` e `regions/r.X.Z.vrg|bin`; o resto é ignorado.
+
+### Minigames
+
+- **Build Battle:** com 2 jogadores (configurável) começa uma contagem. Cada um ganha um lote e o
+  mesmo tema, sorteado da lista. Quando o tempo acaba, todos visitam os lotes e votam de 1 a 5 no
+  chat. Vence a maior média, e os lotes são limpos para a próxima rodada. No painel dá para mudar
+  tempos, temas e mínimo de jogadores, e começar na hora.
+- **OneBlock:** cada jogador ganha uma ilha de um bloco só, que volta sempre que é quebrado, sorteado
+  de 8 fases (Planície → Floresta → Subsolo → Deserto → Cavernas → Oceano → Inferno → O Fim).
+  O progresso fica salvo no mundo. `/ilha` volta para ela; cair no vazio também.
 
 ## Na nuvem: Railway, Fly.io ou Render
 
 As três rodam o [Dockerfile](Dockerfile) e dão `wss://` (TLS) de graça. Regras para todas:
 
 - **Uma instância só.** O mundo vive na memória do processo; duas réplicas seriam dois mundos.
-- **Volume persistente montado em `/srv`.** É onde ficam `world/`, `data/` e o `config.json`
-  opcional. Sem volume, o mundo some a cada deploy.
+- **Volume persistente montado em `/srv`.** É onde ficam `worlds/`, `data/` e o `config.json`
+  opcional. Sem volume, os mundos somem a cada deploy.
+- **`ADMIN_PASSWORD`** para o painel em `https://<seu-domínio>/admin`.
 - **`TRUST_PROXY=true`**, porque todas ficam atrás de um proxy (senão os bans por IP pegam o IP do proxy).
 - **Primeiro admin:** `OPS=SeuNome` (não há console interativo na nuvem).
 - Configure por variáveis de ambiente (tabela abaixo) em vez de `config.json`.
@@ -48,7 +86,7 @@ As três rodam o [Dockerfile](Dockerfile) e dão `wss://` (TLS) de graça. Regra
 
 No jogo, conecte em `wss://<seu-domínio>` (sem porta).
 
-Variáveis de ambiente aceitas: `PORT`, `SERVER_NAME`, `MOTD`, `MAX_PLAYERS`, `VOXELION_PASSWORD`,
+Variáveis de ambiente aceitas: `ADMIN_PASSWORD`, `DEFAULT_WORLD`, `PORT`, `SERVER_NAME`, `MOTD`, `MAX_PLAYERS`, `VOXELION_PASSWORD`,
 `WHITELIST`, `TRUST_PROXY`, `GAME_VERSION`, `VIEW_DISTANCE`, `WORLD_NAME`, `WORLD_SEED`,
 `WORLD_MODE`, `WORLD_TYPE` (essas quatro só valem na criação do mundo) e `OPS` (lista separada por vírgulas).
 
@@ -126,13 +164,16 @@ No console (sem `/`) ou no chat (com `/`, só ops, exceto os públicos):
 | comando | |
 |---|---|
 | `help`, `list`, `msg <jogador> <texto>` | públicos |
+| `world [list \| <id>]`, `lobby` | públicos: lista os mundos, vai para um, volta à entrada |
+| `ilha` (OneBlock), `nota <1-5>` (Build Battle) | públicos, dentro do minigame |
 | `say <texto>` | aviso para todos |
 | `kick <jogador> [motivo]` | |
 | `ban <jogador> [motivo]`, `ban-ip <jogador\|ip> [motivo]`, `unban <jogador\|ip>` | |
 | `op <jogador>`, `deop <jogador>` | |
 | `whitelist on\|off\|add\|remove\|list [jogador]` | |
 | `tp <jogador> <destino \| x y z>` | aceita `~` relativo |
-| `setspawn [x y z]` | ponto de nascimento de jogadores novos |
+| `setworldspawn [x y z] [mundo]` | spawn do mundo (sem coordenadas: onde você está; também `setspawn`). No singleplayer o jogo tem o mesmo comando |
+| `world create <id> <preset>`, `world delete <id>`, `send <jogador> <mundo>` | mundos |
 | `time set\|add <0..1 \| day \| noon \| night \| midnight>` | |
 | `resetauth <jogador>` | libera o nome se o jogador perdeu o token |
 | `save`, `stop` | |

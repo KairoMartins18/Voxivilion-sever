@@ -1,25 +1,32 @@
-// Servidor de jogo: HTTP (status) + WebSocket (protocolo JSON descrito em PROTOCOL.md).
+// Servidor de jogo: HTTP (status + painel) + WebSocket (protocolo JSON descrito em PROTOCOL.md).
+// Vários mundos: cada sessão está em um (s.world); posições, blocos e entradas/saídas só vão para
+// quem está no mesmo mundo. O chat é do servidor todo.
 
 import http from 'node:http';
 import path from 'node:path';
 import { WebSocketServer } from 'ws';
+import { AdminPanel } from './admin.js';
+import { applySettings, loadSettings } from './config.js';
 import { BLOCK_NAME_RE, PLAYER_NAME_RE, PROTOCOL_VERSION, WORLD_HEIGHT, chunkOf, regionOf } from './constants.js';
 import { runCommand } from './commands.js';
 import { loadLists } from './lists.js';
+import { createMinigame } from './minigames/index.js';
 import { PlayerStore } from './players.js';
 import { TokenBucket } from './ratelimit.js';
-import { World } from './world.js';
+import { WorldManager } from './worlds.js';
 
 const HELLO_TIMEOUT_MS = 10_000;
 const MAX_DATA_BYTES = 64 * 1024;
 const MAX_ERRORS = 20;
+const PORTAL_COOLDOWN_MS = 3000;
 
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 const isInt = (v) => Number.isInteger(v) && Math.abs(v) <= 30_000_000;
-const isVec = (a, n) => Array.isArray(a) && a.length === n && a.every(isNum);
+export const isVec = (a, n) => Array.isArray(a) && a.length === n && a.every(isNum);
 const majorMinor = (v) => String(v).split('.').slice(0, 2).join('.');
+const inBox = (p, b) => p[0] >= b.min[0] && p[0] <= b.max[0] + 1 && p[1] >= b.min[1] && p[1] <= b.max[1] + 1 && p[2] >= b.min[2] && p[2] <= b.max[2] + 1;
 
-class ClientError extends Error {}
+export class ClientError extends Error {}
 
 class Session {
   constructor(server, ws, ip) {
@@ -30,16 +37,21 @@ class Session {
     this.name = null;
     this.record = null;
     this.playing = false;
+    this.world = null;
+    this.epoch = 0; // muda a cada troca de mundo
+    this.awaitingReady = false; // trocou de mundo e o cliente ainda não confirmou
     this.pos = null; // [x, y, z] dos pés; null até o primeiro "move" quando não há posição salva
     this.rot = [0, 0];
     this.flags = 0;
     this.lastMoveAt = 0;
     this.lastTeleportAt = 0;
+    this.lastPortalAt = 0;
     this.moved = false;
     this.data = {};
     this.errors = 0;
     this.queue = Promise.resolve();
     this.alive = true;
+    this.kind = 'voxelion';
     const L = server.cfg.limits;
     this.blockBucket = new TokenBucket(L.blocksPerSecond, L.blockBurst);
     this.chatBucket = new TokenBucket(L.chatPerSecond, L.chatBurst);
@@ -50,12 +62,16 @@ class Session {
     return !!this.name && this.server.lists.ops.has(this.name);
   }
 
+  get open() {
+    return this.ws.readyState === this.ws.OPEN;
+  }
+
   send(msg) {
-    if (this.ws.readyState === this.ws.OPEN) this.ws.send(JSON.stringify(msg));
+    if (this.open) this.ws.send(JSON.stringify(msg));
   }
 
   sendRaw(str) {
-    if (this.ws.readyState === this.ws.OPEN) this.ws.send(str);
+    if (this.open) this.ws.send(str);
   }
 
   system(m) {
@@ -65,6 +81,10 @@ class Session {
   kick(reason) {
     this.send({ t: 'kick', reason });
     this.ws.close(4000, reason.slice(0, 120));
+  }
+
+  terminate() {
+    this.ws.terminate();
   }
 
   chunk() {
@@ -85,6 +105,16 @@ class Session {
     this.moved = true;
     this.send({ t: 'teleport', p: this.pos, r: r ?? undefined });
   }
+
+  /** Caixa de texto na lateral da tela (minigames). null tira. */
+  hud(title, lines) {
+    this.send(title === null ? { t: 'hud', clear: true } : { t: 'hud', title, lines });
+  }
+
+  /** Título grande no meio da tela. */
+  title(text, sub = '', seconds = 3) {
+    this.send({ t: 'title', text, sub, time: seconds });
+  }
 }
 
 export class GameServer {
@@ -95,22 +125,24 @@ export class GameServer {
     this.byName = new Map(); // nome minúsculo -> sessão (só jogando)
     this.pendingNames = new Set();
     this.nextId = 1;
-    this.whitelistOn = !!cfg.whitelist;
+    this.games = new Map(); // id do mundo -> minigame rodando
+    this.startedAt = Date.now();
   }
 
   async start() {
     const { cfg } = this;
+    applySettings(cfg, loadSettings(cfg)); // o que foi mudado pelo painel vale sobre o config
+    this.whitelistOn = !!cfg.whitelist;
     this.lists = loadLists(cfg.dataDir);
     // OPS=nome1,nome2 (variável de ambiente): em hospedagens sem console é o jeito de ter o primeiro admin
     for (const name of cfg._ops ?? []) {
       if (PLAYER_NAME_RE.test(name) && !this.lists.ops.has(name)) await this.lists.ops.add(name, { name });
     }
-    this.world = await World.open(
-      cfg.world.dir,
-      { name: cfg.world.name, seed: cfg.world.seed, mode: cfg.world.mode, type: cfg.world.type, gameVersion: cfg.gameVersion },
-      this.log,
-    );
-    this.players = new PlayerStore(path.join(cfg.world.dir, 'players'));
+    this.worlds = new WorldManager(cfg, this.log);
+    await this.worlds.load();
+    for (const w of this.worlds.list()) this._attachGame(w);
+    this.players = new PlayerStore(path.join(cfg.dataDir, 'players'), path.join(cfg.world.dir, 'players'));
+    this.admin = new AdminPanel(this);
 
     this.http = http.createServer((req, res) => this._http(req, res));
     this.wss = new WebSocketServer({
@@ -131,7 +163,10 @@ export class GameServer {
       });
     });
     this.port = this.http.address().port;
-    this.log.info(`Servidor "${cfg.serverName}" ouvindo em ws://${cfg.host}:${this.port} (status em /status)`);
+    this.log.info(
+      `Servidor "${cfg.serverName}" ouvindo em ws://${cfg.host}:${this.port} (status em /status, painel em /admin${cfg.admin.password ? '' : ' - desligado: defina ADMIN_PASSWORD'})`,
+    );
+    this.log.info(`Mundos: ${this.worlds.list().map((w) => w.id).join(', ')} (entrada: ${this.worlds.default().id})`);
 
     let last = performance.now();
     this.tickTimer = setInterval(() => {
@@ -139,10 +174,40 @@ export class GameServer {
       this._tick((now - last) / 1000);
       last = now;
     }, 1000 / cfg.tickRate);
-    this.timeTimer = setInterval(() => this.broadcast({ t: 'time', v: this.world.time }), 10_000);
+    this.timeTimer = setInterval(() => {
+      for (const w of this.worlds.list()) this.broadcastWorld(w, { t: 'time', v: w.time });
+    }, 10_000);
     this.pingTimer = setInterval(() => this._heartbeat(), 15_000);
     this.saveTimer = setInterval(() => this.saveAll().catch((e) => this.log.error(`Autosave: ${e.message}`)), cfg.autosaveSeconds * 1000);
+    await this.onStarted?.();
     return this;
+  }
+
+  /** Compatibilidade: código antigo usava server.world (um mundo só). */
+  get world() {
+    return this.worlds.default();
+  }
+
+  _attachGame(w) {
+    this.games.get(w.id)?.stop();
+    this.games.delete(w.id);
+    const type = w.settings.minigame?.type;
+    if (!type) return;
+    const game = createMinigame(type, this, w);
+    if (game) {
+      this.games.set(w.id, game);
+      this.log.info(`Minigame ${type} ativo no mundo "${w.id}"`);
+    } else {
+      this.log.warn(`Mundo "${w.id}": minigame desconhecido "${type}"`);
+    }
+  }
+
+  /** Recarrega o minigame de um mundo (o painel mudou as opções). */
+  restartGame(w) {
+    const inWorld = this.playersIn(w);
+    for (const s of inWorld) this.games.get(w.id)?.onLeave(s);
+    this._attachGame(w);
+    for (const s of inWorld) this.games.get(w.id)?.onJoin(s);
   }
 
   // ---------------------------------------------------------------------------
@@ -151,6 +216,7 @@ export class GameServer {
 
   status() {
     const list = [...this.byName.values()].map((s) => s.name);
+    const w = this.worlds.default();
     return {
       name: this.cfg.serverName,
       motd: this.cfg.motd,
@@ -158,12 +224,21 @@ export class GameServer {
       gameVersion: this.cfg.gameVersion,
       password: !!this.cfg.password,
       players: { online: list.length, max: this.cfg.maxPlayers, list },
-      world: { name: this.world.meta.name, mode: this.world.meta.mode, type: this.world.meta.type },
+      world: { id: w.id, name: w.meta.name, mode: w.meta.mode, type: w.meta.type },
+      worlds: this.worlds.list().map((o) => ({ id: o.id, name: o.meta.name, players: this.playersIn(o).length, minigame: o.settings.minigame?.type ?? null })),
     };
   }
 
   _http(req, res) {
     const url = new URL(req.url, 'http://x');
+    if (url.pathname === '/admin' || url.pathname.startsWith('/admin/') || url.pathname.startsWith('/api/admin/')) {
+      this.admin.handle(req, res, url).catch((err) => {
+        this.log.error(`Painel ${req.method} ${url.pathname}: ${err.stack ?? err}`);
+        if (!res.headersSent) res.writeHead(500, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Erro interno.' }));
+      });
+      return;
+    }
     if (req.method === 'GET' && url.pathname === '/status') {
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'access-control-allow-origin': '*' });
       res.end(JSON.stringify(this.status()));
@@ -171,7 +246,7 @@ export class GameServer {
     }
     if (req.method === 'GET' && url.pathname === '/') {
       res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
-      res.end(`${this.cfg.serverName} - servidor Voxelion. Conecte pelo jogo (WebSocket).\n`);
+      res.end(`${this.cfg.serverName} - servidor Voxelion. Conecte pelo jogo (WebSocket). Painel: /admin\n`);
       return;
     }
     res.writeHead(404).end();
@@ -181,7 +256,7 @@ export class GameServer {
   // Conexões
   // ---------------------------------------------------------------------------
 
-  _ip(req) {
+  ipOf(req) {
     if (this.cfg.trustProxy) {
       const fwd = req.headers['x-forwarded-for'];
       if (typeof fwd === 'string' && fwd) return fwd.split(',')[0].trim();
@@ -190,7 +265,7 @@ export class GameServer {
   }
 
   _connection(ws, req) {
-    const s = new Session(this, ws, this._ip(req));
+    const s = new Session(this, ws, this.ipOf(req));
     this.sessions.add(s);
     if (this.lists.ipBans.has(s.ip)) {
       s.kick('Seu IP está banido deste servidor.');
@@ -207,16 +282,24 @@ export class GameServer {
         return s.kick('JSON inválido.');
       }
       if (!msg || typeof msg !== 'object' || typeof msg.t !== 'string') return s.kick('Mensagem sem tipo.');
-      // fila por sessão: mantém a ordem das edições mesmo com leitura de região assíncrona
-      s.queue = s.queue.then(() => this._handle(s, msg)).catch((err) => this._onError(s, msg, err));
+      this.enqueue(s, msg);
     });
     ws.on('close', () => {
       clearTimeout(helloTimer);
-      this.sessions.delete(s);
-      // depois do que já estava na fila (ex.: o hello que ainda está autenticando)
-      s.queue = s.queue.then(() => this._leave(s)).catch((err) => this.log.error(`Saída de ${s.name}: ${err.message}`));
+      this.disconnected(s);
     });
     ws.on('error', (err) => this.log.warn(`Conexão ${s.ip}: ${err.message}`));
+  }
+
+  /** Fila por sessão: mantém a ordem das edições mesmo com leitura de região assíncrona. */
+  enqueue(s, msg) {
+    s.queue = s.queue.then(() => this._handle(s, msg)).catch((err) => this._onError(s, msg, err));
+  }
+
+  disconnected(s) {
+    this.sessions.delete(s);
+    // depois do que já estava na fila (ex.: o hello que ainda está autenticando)
+    s.queue = s.queue.then(() => this._leave(s)).catch((err) => this.log.error(`Saída de ${s.name}: ${err.message}`));
   }
 
   _onError(s, msg, err) {
@@ -234,6 +317,8 @@ export class GameServer {
       if (msg.t !== 'hello') throw new ClientError('Envie "hello" primeiro.');
       return this._hello(s, msg);
     }
+    // trocou de mundo: o que o cliente mandou antes de saber disso é do mundo anterior
+    if (s.awaitingReady && !['ready', 'chat', 'ping'].includes(msg.t)) return;
     switch (msg.t) {
       case 'move':
         return this._move(s, msg);
@@ -251,6 +336,9 @@ export class GameServer {
         return this._chat(s, msg);
       case 'data':
         return this._data(s, msg);
+      case 'ready':
+        if (msg.epoch === s.epoch) s.awaitingReady = false;
+        return;
       case 'ping':
         return s.send({ t: 'pong', n: msg.n });
       case 'hello':
@@ -258,6 +346,23 @@ export class GameServer {
       default:
         throw new ClientError(`Tipo de mensagem desconhecido: ${String(msg.t).slice(0, 32)}`);
     }
+  }
+
+  /** Confere nome, senha, ban, whitelist e vagas. Devolve o motivo da recusa ou null. */
+  checkJoin(name, password, ip) {
+    const { cfg } = this;
+    if (!PLAYER_NAME_RE.test(name)) return 'Nome inválido (3 a 16 letras, números ou _).';
+    const key = name.toLowerCase();
+    if (cfg.password && password !== cfg.password) return 'Senha do servidor incorreta.';
+    const ban = this.lists.bans.get(key);
+    if (ban) return `Você está banido${ban.reason ? `: ${ban.reason}` : '.'}`;
+    if (ip && this.lists.ipBans.has(ip)) return 'Seu IP está banido deste servidor.';
+    if (this.whitelistOn && !this.lists.whitelist.has(key) && !this.lists.ops.has(key)) {
+      return 'Você não está na whitelist deste servidor.';
+    }
+    if (this.byName.has(key) || this.pendingNames.has(key)) return 'Já existe alguém conectado com esse nome.';
+    if (this.byName.size + this.pendingNames.size >= cfg.maxPlayers) return 'Servidor cheio.';
+    return null;
   }
 
   async _hello(s, msg) {
@@ -269,81 +374,156 @@ export class GameServer {
       return s.kick(`Versão do jogo incompatível: o servidor usa ${cfg.gameVersion}, você está na ${msg.version}.`);
     }
     const name = String(msg.name ?? '');
-    if (!PLAYER_NAME_RE.test(name)) return s.kick('Nome inválido (3 a 16 letras, números ou _).');
+    const why = this.checkJoin(name, msg.password, null);
+    if (why) return s.kick(why);
     const key = name.toLowerCase();
-    if (cfg.password && msg.password !== cfg.password) return s.kick('Senha do servidor incorreta.');
-    const ban = this.lists.bans.get(key);
-    if (ban) return s.kick(`Você está banido${ban.reason ? `: ${ban.reason}` : '.'}`);
-    if (this.whitelistOn && !this.lists.whitelist.has(key) && !this.lists.ops.has(key)) {
-      return s.kick('Você não está na whitelist deste servidor.');
-    }
-    if (this.byName.has(key) || this.pendingNames.has(key)) return s.kick('Já existe alguém conectado com esse nome.');
-    if (this.byName.size + this.pendingNames.size >= cfg.maxPlayers) return s.kick('Servidor cheio.');
 
     this.pendingNames.add(key);
     try {
       const auth = await this.players.authenticate(name, msg.token);
       if (!auth.ok) return s.kick(auth.reason);
-      if (s.ws.readyState !== s.ws.OPEN) return; // desconectou enquanto autenticava
-      const rec = auth.record;
+      if (!s.open) return; // desconectou enquanto autenticava
       s.newToken = auth.newToken ?? null;
-      rec.name = name;
-      rec.lastJoin = new Date().toISOString();
-      rec.lastIp = s.ip;
-      await this.players.save(rec);
-
-      s.id = this.nextId++;
-      s.name = name;
-      s.record = rec;
-      s.pos = isVec(rec.pos, 3) ? rec.pos : this.world.spawnPoint();
-      s.rot = isVec(rec.rot, 2) ? rec.rot : [0, 0];
-      s.flags = rec.flags | 0;
-      s.data = rec.data ?? {};
-      s.lastMoveAt = Date.now();
-      s.playing = true;
-      this.byName.set(key, s);
+      await this.admit(s, name, auth.record);
     } finally {
       this.pendingNames.delete(key);
     }
+  }
 
-    const others = [...this.byName.values()].filter((o) => o !== s);
-    s.send({
-      t: 'welcome',
+  /** Jogador autenticado entra no servidor (Voxelion ou Minecraft). */
+  async admit(s, name, rec) {
+    rec.name = name;
+    rec.lastJoin = new Date().toISOString();
+    rec.lastIp = s.ip;
+    this._migrateRecord(rec);
+    s.id = this.nextId++;
+    s.name = name;
+    s.record = rec;
+    s.playing = true;
+    this.byName.set(name.toLowerCase(), s);
+    await this.players.save(rec);
+    // sempre entra pelo mundo de entrada (lobby); a posição salva em cada mundo vale ao voltar a ele
+    await this._enterWorld(s, this.worlds.default(), { welcome: true });
+    this.broadcast({ t: 'chat', sys: true, m: `${s.name} entrou no jogo.` }, s);
+    this.log.info(`${s.name} entrou (${s.ip}${s.kind === 'minecraft' ? ', Minecraft' : ''}), ${this.byName.size}/${this.cfg.maxPlayers} online`);
+    if (this.cfg.motd) s.system(this.cfg.motd);
+  }
+
+  /** Registros de antes dos vários mundos guardavam pos/rot/data na raiz: passam para o mundo antigo. */
+  _migrateRecord(rec) {
+    if (rec.worlds) return;
+    rec.worlds = {};
+    if (rec.pos || rec.data) {
+      const legacyId = path.basename(this.cfg.world.dir).toLowerCase().replace(/[^a-z0-9_-]/g, '_').slice(0, 32) || 'world';
+      const id = this.worlds.get(legacyId) ? legacyId : this.worlds.default().id;
+      rec.worlds[id] = { pos: rec.pos, rot: rec.rot, flags: rec.flags, data: rec.data };
+      delete rec.pos;
+      delete rec.rot;
+      delete rec.flags;
+      delete rec.data;
+    }
+  }
+
+  _storeWorldState(s) {
+    if (!s.record || !s.world) return;
+    s.record.worlds ??= {};
+    s.record.worlds[s.world.id] = { pos: s.pos, rot: s.rot, flags: s.flags, data: s.data };
+    s.record.world = s.world.id;
+  }
+
+  _welcomePayload(s) {
+    const w = s.world;
+    const others = this.playersIn(w).filter((o) => o !== s);
+    return {
       proto: PROTOCOL_VERSION,
       id: s.id,
       name: s.name,
-      // só no primeiro login (ou depois de /resetauth): o cliente deve guardar por servidor
-      token: s.newToken ?? undefined,
-      server: { name: cfg.serverName, motd: cfg.motd },
-      world: this.world.publicMeta(),
-      time: this.world.time,
-      dayMinutes: cfg.dayMinutes,
-      viewDistance: cfg.viewDistance,
+      epoch: s.epoch,
+      server: { name: this.cfg.serverName, motd: this.cfg.motd },
+      world: w.publicMeta(),
+      spawn: w.spawnPoint(),
+      worlds: this.worlds.list().map((o) => ({ id: o.id, name: o.meta.name })),
+      time: w.time,
+      dayMinutes: this.cfg.dayMinutes,
+      viewDistance: this.cfg.viewDistance,
       op: s.isOp,
       you: { p: s.pos, r: s.rot, f: s.flags, data: s.data },
       players: others.map((o) => ({ id: o.id, name: o.name, p: o.pos, r: o.rot, f: o.flags })),
-    });
-    s.newToken = null;
-    this.broadcast({ t: 'join', id: s.id, name: s.name, p: s.pos, r: s.rot, f: s.flags }, s);
-    this.broadcast({ t: 'chat', sys: true, m: `${s.name} entrou no jogo.` }, s);
-    this.log.info(`${s.name} entrou (${s.ip}), ${this.byName.size}/${cfg.maxPlayers} online`);
-    if (cfg.motd) s.system(cfg.motd);
+    };
+  }
+
+  /**
+   * Coloca a sessão num mundo. welcome: primeira entrada (manda "welcome"); senão manda "world"
+   * e espera o "ready" do cliente (que recarrega a cena).
+   * at: posição forçada (portal/minigame); sem ela, a última posição neste mundo ou o spawn.
+   */
+  async _enterWorld(s, w, { welcome = false, at = null } = {}) {
+    const st = s.record.worlds?.[w.id] ?? {};
+    s.world = w;
+    s.epoch++;
+    s.pos = at ?? (isVec(st.pos, 3) ? st.pos : w.spawnPoint());
+    s.rot = isVec(st.rot, 2) ? st.rot : [0, 0];
+    s.flags = st.flags | 0;
+    s.data = st.data ?? {};
+    s.firstPos = null;
+    s.lastMoveAt = Date.now();
+    s.lastTeleportAt = 0; // movimentos do mundo anterior já são descartados até o "ready"
+    s.lastPortalAt = Date.now(); // não cai de volta num portal ao chegar
+    s.moved = false;
+    s.record.world = w.id;
+    if (welcome) {
+      // só no primeiro login (ou depois de /resetauth): o cliente deve guardar por servidor
+      s.send({ t: 'welcome', token: s.newToken ?? undefined, ...this._welcomePayload(s) });
+      s.newToken = null;
+    } else {
+      s.awaitingReady = true;
+      s.send({ t: 'world', ...this._welcomePayload(s) });
+    }
+    this.broadcastWorld(w, { t: 'join', id: s.id, name: s.name, p: s.pos, r: s.rot, f: s.flags }, s);
+    const game = this.games.get(w.id);
+    if (game) Promise.resolve(game.onJoin(s)).catch((e) => this.log.error(`Minigame ${w.id} (entrada de ${s.name}): ${e.stack ?? e}`));
+  }
+
+  _leaveWorld(s) {
+    const w = s.world;
+    if (!w) return;
+    this.games.get(w.id)?.onLeave(s);
+    this._storeWorldState(s);
+    this.broadcastWorld(w, { t: 'leave', id: s.id }, s);
+    s.hud(null);
+  }
+
+  /** Leva o jogador para outro mundo (comando, portal, painel, minigame). */
+  async sendToWorld(s, worldOrId, at = null) {
+    const w = typeof worldOrId === 'string' ? this.worlds.get(worldOrId) : worldOrId;
+    if (!w) throw new Error(`Mundo "${worldOrId}" não existe.`);
+    if (!s.playing) return;
+    if (w === s.world && !at) return;
+    this._leaveWorld(s);
+    await this.players.save(s.record);
+    await this._enterWorld(s, w, { at });
+    this.log.info(`${s.name} foi para o mundo "${w.id}"`);
   }
 
   async _leave(s) {
     if (!s.playing) return;
     s.playing = false;
     this.byName.delete(s.name.toLowerCase());
+    this._leaveWorld(s);
     await this._savePlayer(s);
-    this.broadcast({ t: 'leave', id: s.id });
     this.broadcast({ t: 'chat', sys: true, m: `${s.name} saiu do jogo.` });
     this.log.info(`${s.name} saiu, ${this.byName.size}/${this.cfg.maxPlayers} online`);
   }
 
   async _savePlayer(s) {
     if (!s.record) return;
-    Object.assign(s.record, { pos: s.pos, rot: s.rot, flags: s.flags, data: s.data, lastSeen: new Date().toISOString() });
+    this._storeWorldState(s);
+    s.record.lastSeen = new Date().toISOString();
     await this.players.save(s.record);
+  }
+
+  playersIn(w) {
+    return [...this.byName.values()].filter((o) => o.world === w);
   }
 
   // ---------------------------------------------------------------------------
@@ -370,16 +550,46 @@ export class GameServer {
     if (Number.isInteger(msg.f)) s.flags = msg.f & 0xffff;
     s.lastMoveAt = now;
     s.moved = true;
+    this._afterMove(s);
+  }
+
+  /** Vazio, portais e minigame. */
+  _afterMove(s) {
+    const w = s.world;
+    const st = w.settings;
+    if (isNum(st.voidY) && s.pos[1] < st.voidY) {
+      const game = this.games.get(w.id);
+      const back = game?.respawnPoint?.(s) ?? w.spawnPoint() ?? [s.pos[0], 100, s.pos[2]];
+      game?.onVoid?.(s);
+      s.teleport(back);
+      return;
+    }
+    if (Array.isArray(st.portals) && Date.now() - s.lastPortalAt > PORTAL_COOLDOWN_MS) {
+      for (const pt of st.portals) {
+        if (!pt?.target || !isVec(pt.min, 3) || !isVec(pt.max, 3) || !inBox(s.pos, pt)) continue;
+        s.lastPortalAt = Date.now();
+        const target = this.worlds.get(pt.target);
+        if (!target) {
+          s.system(`Este portal leva a "${pt.target}", que não existe mais.`);
+          return;
+        }
+        s.title(target.meta.name, pt.label && pt.label !== target.meta.name ? pt.label : '', 2);
+        this.sendToWorld(s, target).catch((e) => this.log.error(`Portal: ${e.message}`));
+        return;
+      }
+    }
+    this.games.get(w.id)?.onMove?.(s);
   }
 
   /**
    * Renascer depois de morrer: o salto até o spawn não passaria na checagem de velocidade.
    * Só vale para perto de um ponto conhecido: o spawn que o cliente salvou em "data", o spawn do
-   * servidor, a primeira posição do jogador ou onde ele já está.
+   * mundo, a primeira posição do jogador ou onde ele já está.
    */
   _respawn(s, msg) {
     if (!isVec(msg.p, 3)) throw new ClientError('Posição inválida.');
-    const spots = [s.data?.spawn, this.world.spawnPoint(), s.firstPos, s.pos].filter((v) => isVec(v, 3));
+    const game = this.games.get(s.world.id);
+    const spots = [s.data?.spawn, s.world.spawnPoint(), s.firstPos, s.pos, game?.respawnPoint?.(s)].filter((v) => isVec(v, 3));
     const near = spots.some((v) => Math.hypot(msg.p[0] - v[0], msg.p[2] - v[2]) <= 8 && Math.abs(msg.p[1] - v[1]) <= 64);
     if (!near) {
       this.log.warn(`${s.name} tentou renascer longe de qualquer spawn conhecido`);
@@ -402,13 +612,18 @@ export class GameServer {
       // sem posição conhecida ainda, só deixa pedir em volta do spawn/0,0
       const dist = s.pos ? s.chunkDist(cx, cz) : Math.max(Math.abs(cx), Math.abs(cz));
       if (dist > max) continue;
-      s.send({ t: 'chunk', cx, cz, ...(await this.world.chunkPayload(cx, cz)) });
+      s.send({ t: 'chunk', cx, cz, ...(await s.world.chunkPayload(cx, cz)) });
     }
   }
 
-  _checkEdit(s, x, y, z) {
+  /** Motivo para recusar a edição, ou null. */
+  checkEdit(s, x, y, z, name) {
     if (!isInt(x) || !isInt(y) || !isInt(z) || y < 0 || y >= WORLD_HEIGHT) return 'Posição fora do mundo.';
+    const game = this.games.get(s.world.id);
+    const g = game?.canEdit?.(s, x, y, z, name);
+    if (g !== undefined) return g; // o minigame decide (null = pode, mesmo em mundo protegido)
     if (s.isOp) return null;
+    if (s.world.settings.protected) return 'Este mundo é protegido: só administradores constroem aqui.';
     if (!s.pos) return 'Posição do jogador desconhecida.';
     const eye = [s.pos[0], s.pos[1] + 1.6, s.pos[2]];
     const d = Math.hypot(x + 0.5 - eye[0], y + 0.5 - eye[1], z + 0.5 - eye[2]);
@@ -419,15 +634,15 @@ export class GameServer {
   async _block(s, msg) {
     const { x, y, z, b } = msg;
     if (typeof b !== 'string' || !BLOCK_NAME_RE.test(b)) throw new ClientError('Nome de bloco inválido.');
-    const why = this._checkEdit(s, x, y, z) ?? (s.blockBucket.take() ? null : 'Rápido demais.');
+    const why = this.checkEdit(s, x, y, z, b) ?? (s.blockBucket.take() ? null : 'Rápido demais.');
     if (why) return s.send({ t: 'block_reject', x, y, z, why });
-    await this.world.setBlock(x, y, z, b);
-    this._broadcastNear(chunkOf(x), chunkOf(z), { t: 'block', x, y, z, b, by: s.id }, s);
+    await this.applyBlocks(s.world, [[x, y, z, b]], s);
+    this.games.get(s.world.id)?.afterEdit?.(s, x, y, z, b);
   }
 
   /** Edição em massa (ferramentas do editor): só ops ou mundo criativo. */
   async _blocks(s, msg) {
-    if (!s.isOp && this.world.meta.mode !== 1) throw new ClientError('Edição em massa só no criativo ou para ops.');
+    if (!s.isOp && s.world.meta.mode !== 1) throw new ClientError('Edição em massa só no criativo ou para ops.');
     const l = msg.l;
     if (!Array.isArray(l) || l.length === 0 || l.length > this.cfg.limits.maxBatchBlocks) {
       throw new ClientError(`"blocks" precisa de 1 a ${this.cfg.limits.maxBatchBlocks} itens.`);
@@ -440,23 +655,31 @@ export class GameServer {
     for (const it of l) {
       if (!Array.isArray(it) || it.length !== 4) continue;
       const [x, y, z, b] = it;
-      const bad = typeof b !== 'string' || !BLOCK_NAME_RE.test(b) || this._checkEdit(s, x, y, z) === 'Posição fora do mundo.';
-      if (bad) {
-        rejected.push(x, y, z);
-        continue;
-      }
-      await this.world.setBlock(x, y, z, b);
-      applied.push(it);
+      const bad = typeof b !== 'string' || !BLOCK_NAME_RE.test(b) || this._batchCheck(s, x, y, z, b);
+      if (bad) rejected.push(x, y, z);
+      else applied.push(it);
     }
     if (rejected.length) s.send({ t: 'blocks_reject', l: rejected });
-    if (applied.length) {
-      // manda para quem está perto de qualquer um dos blocos alterados
-      const out = JSON.stringify({ t: 'blocks', l: applied, by: s.id });
-      const range = this.cfg.viewDistance + 3; // o cliente mantém chunks até 2 além da visão
-      for (const o of this.byName.values()) {
-        if (o === s) continue;
-        if (applied.some(([x, , z]) => o.chunkDist(chunkOf(x), chunkOf(z)) <= range)) o.sendRaw(out);
-      }
+    if (applied.length) await this.applyBlocks(s.world, applied, s);
+  }
+
+  _batchCheck(s, x, y, z, b) {
+    const why = this.checkEdit(s, x, y, z, b);
+    return why !== null && why !== 'Longe demais.'; // em massa o editor alcança longe
+  }
+
+  /**
+   * Grava blocos e avisa quem está perto no mesmo mundo. by: sessão que editou (não recebe o eco)
+   * ou null (servidor/minigame: todos recebem).
+   */
+  async applyBlocks(w, list, by = null) {
+    for (const [x, y, z, b] of list) await w.setBlock(x, y, z, b);
+    const range = this.cfg.viewDistance + 3; // o cliente mantém chunks até 2 além da visão
+    const msg = list.length === 1 ? { t: 'block', x: list[0][0], y: list[0][1], z: list[0][2], b: list[0][3], by: by?.id ?? 0 } : { t: 'blocks', l: list, by: by?.id ?? 0 };
+    const out = JSON.stringify(msg);
+    for (const o of this.playersIn(w)) {
+      if (o === by) continue;
+      if (list.some(([x, , z]) => o.chunkDist(chunkOf(x), chunkOf(z)) <= range)) o.sendRaw(out);
     }
   }
 
@@ -467,10 +690,10 @@ export class GameServer {
     if (color !== null && !(Array.isArray(color) && color.length === 4 && color.every((v) => Number.isInteger(v) && v >= 0 && v <= 255))) {
       throw new ClientError('Cor inválida (esperado [r, g, b, a] de 0 a 255).');
     }
-    const why = this._checkEdit(s, x, y, z) ?? (s.blockBucket.take() ? null : 'Rápido demais.');
+    const why = this.checkEdit(s, x, y, z, null) ?? (s.blockBucket.take() ? null : 'Rápido demais.');
     if (why) return s.send({ t: 'paint_reject', x, y, z, f, why });
-    await this.world.paint(x, y, z, f, color);
-    this._broadcastNear(chunkOf(x), chunkOf(z), { t: 'paint', x, y, z, f, c: color, by: s.id }, s);
+    await s.world.paint(x, y, z, f, color);
+    this._broadcastNear(s.world, chunkOf(x), chunkOf(z), { t: 'paint', x, y, z, f, c: color, by: s.id }, s);
   }
 
   async _chat(s, msg) {
@@ -481,6 +704,7 @@ export class GameServer {
       this.log.info(`${s.name} usou: ${m}`);
       return runCommand(this, s, m.slice(1));
     }
+    if (this.games.get(s.world.id)?.onChat?.(s, m)) return; // ex.: nota no Build Battle
     this.log.chat(`<${s.name}> ${m}`);
     this.broadcast({ t: 'chat', from: s.name, id: s.id, m });
   }
@@ -501,16 +725,28 @@ export class GameServer {
     for (const o of this.byName.values()) if (o !== except) o.sendRaw(out);
   }
 
-  _broadcastNear(cx, cz, msg, except = null) {
+  broadcastWorld(w, msg, except = null) {
     const out = JSON.stringify(msg);
-    const range = this.cfg.viewDistance + 3; // o cliente mantém chunks até 2 além da visão
+    for (const o of this.byName.values()) if (o.world === w && o !== except) o.sendRaw(out);
+  }
+
+  _broadcastNear(w, cx, cz, msg, except = null) {
+    const out = JSON.stringify(msg);
+    const range = this.cfg.viewDistance + 3;
     for (const o of this.byName.values()) {
-      if (o !== except && o.chunkDist(cx, cz) <= range) o.sendRaw(out);
+      if (o.world === w && o !== except && o.chunkDist(cx, cz) <= range) o.sendRaw(out);
     }
   }
 
   _tick(dt) {
-    this.world.tick(dt, this.cfg.dayMinutes);
+    for (const w of this.worlds.list()) w.tick(dt, this.cfg.dayMinutes);
+    for (const g of this.games.values()) {
+      try {
+        g.tick?.(dt);
+      } catch (err) {
+        this.log.error(`Minigame ${g.world.id}: ${err.stack ?? err}`);
+      }
+    }
     const moved = [...this.byName.values()].filter((s) => s.moved && s.pos);
     if (!moved.length) return;
     for (const s of moved) s.moved = false;
@@ -518,7 +754,7 @@ export class GameServer {
     for (const o of this.byName.values()) {
       const l = [];
       for (const s of moved) {
-        if (s === o) continue;
+        if (s === o || s.world !== o.world) continue;
         const c = s.chunk();
         if (o.chunkDist(c[0], c[1]) > range) continue;
         l.push(s.id, +s.pos[0].toFixed(3), +s.pos[1].toFixed(3), +s.pos[2].toFixed(3), +s.rot[0].toFixed(3), +s.rot[1].toFixed(3), s.flags);
@@ -529,8 +765,9 @@ export class GameServer {
 
   _heartbeat() {
     for (const s of this.sessions) {
+      if (!s.ws?.ping) continue; // sessões de Minecraft cuidam do próprio keep-alive
       if (!s.alive) {
-        s.ws.terminate();
+        s.terminate();
         continue;
       }
       s.alive = false;
@@ -546,15 +783,64 @@ export class GameServer {
     return this.byName.get(String(name).toLowerCase()) ?? null;
   }
 
+  /** Antes de apagar/substituir um mundo: manda quem está nele para outro. */
+  async evacuate(w, reason) {
+    const fallback = this.worlds.list().find((o) => o !== w && o === this.worlds.default()) ?? this.worlds.list().find((o) => o !== w);
+    for (const s of this.playersIn(w)) {
+      if (fallback) {
+        s.system(reason);
+        await this.sendToWorld(s, fallback);
+      } else {
+        s.kick(reason);
+      }
+    }
+  }
+
+  async deleteWorld(id) {
+    const w = this.worlds.get(id);
+    if (!w) throw new Error(`Mundo "${id}" não existe.`);
+    if (this.worlds.list().length === 1) throw new Error('Não dá para apagar o único mundo do servidor.');
+    if (this.worlds.default() === w) throw new Error('Este é o mundo de entrada: escolha outro antes de apagar.');
+    await this.evacuate(w, `O mundo "${w.meta.name}" foi removido.`);
+    this.games.get(w.id)?.stop();
+    this.games.delete(w.id);
+    await this.worlds.remove(id);
+  }
+
+  async createWorld(id, opts) {
+    const w = await this.worlds.create(id, opts);
+    this._attachGame(w);
+    return w;
+  }
+
+  async importWorld(id, buf, replace) {
+    const old = this.worlds.get(id);
+    if (old && replace) {
+      if (this.worlds.default() === old && this.worlds.list().length === 1) {
+        for (const s of this.playersIn(old)) s.kick('O mundo está sendo substituído. Entre de novo em instantes.');
+      } else {
+        await this.evacuate(old, `O mundo "${old.meta.name}" está sendo substituído.`);
+      }
+      this.games.get(old.id)?.stop();
+      this.games.delete(old.id);
+    }
+    const w = await this.worlds.importZip(id, buf, { replace });
+    this._attachGame(w);
+    return w;
+  }
+
   async saveAll() {
     for (const s of this.byName.values()) await this._savePlayer(s);
-    const n = await this.world.save();
-    const needed = (rx, rz) =>
-      [...this.byName.values()].some((s) => {
-        const c = s.chunk();
-        return c && Math.abs(regionOf(c[0]) - rx) <= 1 && Math.abs(regionOf(c[1]) - rz) <= 1;
-      });
-    this.world.unloadIdle(needed);
+    const n = await this.worlds.saveAll();
+    for (const w of this.worlds.list()) {
+      const near = this.playersIn(w);
+      w.unloadIdle((rx, rz) =>
+        near.some((s) => {
+          const c = s.chunk();
+          return c && Math.abs(regionOf(c[0]) - rx) <= 1 && Math.abs(regionOf(c[1]) - rz) <= 1;
+        }),
+      );
+    }
     return n;
   }
 
@@ -566,19 +852,22 @@ export class GameServer {
       clearInterval(this.timeTimer);
       clearInterval(this.pingTimer);
       clearInterval(this.saveTimer);
+      for (const g of this.games.values()) g.stop();
+      await this.onStopping?.();
       const all = [...this.sessions];
       for (const s of all) s.kick(reason);
       await new Promise((r) => setTimeout(r, all.length ? 300 : 0)); // deixa a mensagem de kick sair
-      for (const s of all) s.ws.terminate();
+      for (const s of all) s.terminate();
       // espera as filas pendentes e as saídas (que salvam o jogador)
       await Promise.all(all.map((s) => s.queue));
       for (const s of [...this.byName.values()]) await this._leave(s);
-      await this.world.save();
+      await this.worlds.saveAll();
+      this.admin?.close();
       await new Promise((r) => this.wss.close(() => r()));
       const closed = new Promise((r) => this.http.close(() => r()));
       this.http.closeAllConnections();
       await closed;
-      this.log.info('Mundo salvo. Até mais!');
+      this.log.info('Mundos salvos. Até mais!');
     })();
     return this.stopping;
   }
