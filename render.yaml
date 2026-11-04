@@ -1,0 +1,21 @@
+# Render (Blueprint). O disco persistente exige plano pago: no plano grátis o serviço dorme
+# sem jogadores e o mundo é apagado a cada deploy/reinício.
+services:
+  - type: web
+    name: voxelion-server
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    numInstances: 1
+    healthCheckPath: /status
+    envVars:
+      - key: TRUST_PROXY
+        value: "true"
+      - key: VOXELION_PASSWORD
+        sync: false
+      - key: OPS
+        sync: false
+    disk:
+      name: voxelion-data
+      mountPath: /srv
+      sizeGB: 1

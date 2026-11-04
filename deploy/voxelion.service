@@ -1,0 +1,27 @@
+# /etc/systemd/system/voxelion.service
+# Supõe o servidor em /opt/voxelion-server e um usuário "voxelion" sem login.
+[Unit]
+Description=Servidor Voxelion
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=voxelion
+WorkingDirectory=/opt/voxelion-server
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node src/index.js
+Restart=on-failure
+RestartSec=5
+# o servidor salva o mundo ao receber SIGTERM; dá tempo para isso
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/voxelion-server/world /opt/voxelion-server/data
+
+[Install]
+WantedBy=multi-user.target
