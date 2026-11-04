@@ -100,6 +100,7 @@ before(async () => {
       autosaveSeconds: 3600,
       motd: '',
       admin: { password: PASSWORD },
+      auth: { required: false }, // estes testes usam o modo do token; a senha obrigatória está em auth.test.js
     }),
     createLogger({ quiet: true }),
   ).start();

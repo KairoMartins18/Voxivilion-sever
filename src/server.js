@@ -141,6 +141,8 @@ export class GameServer {
     this.sessions = new Set();
     this.byName = new Map(); // nome minúsculo -> sessão (só jogando)
     this.pendingNames = new Set();
+    this.limboByName = new Map(); // nome -> sessão na sala de espera (sem senha conferida)
+    this.loginFails = new Map(); // 'nome|ip' -> { n, until }: senhas erradas seguidas
     this.nextId = 1;
     this.games = new Map(); // id do mundo -> minigame rodando
     this.hudManager = new HudManager(this);
@@ -354,6 +356,7 @@ export class GameServer {
 
   async _handle(s, msg) {
     if (!s.playing) {
+      if (s.limbo) return this._limboMsg(s, msg);
       if (msg.t !== 'hello') throw new ClientError('Envie "hello" primeiro.');
       return this._hello(s, msg);
     }
@@ -417,36 +420,245 @@ export class GameServer {
       return s.kick(`Versão do jogo incompatível: o servidor usa ${cfg.gameVersion}, você está na ${msg.version}.`);
     }
     const name = String(msg.name ?? '');
-    const why = this.checkJoin(name, msg.password, null);
-    if (why) return s.kick(why);
     const key = name.toLowerCase();
+    let why = this.checkJoin(name, msg.password, s.ip);
+    // alguém parado na sala de espera com este nome não segura o dono: quem tem a senha certa entra
+    const waiting = this.limboByName.get(key);
+    if (why && waiting && msg.account && this.accounts.verify(name, String(msg.account))) {
+      waiting.kick('O dono deste nome entrou com a senha.');
+      this._limboEnd(waiting);
+      why = this.checkJoin(name, msg.password, s.ip);
+    }
+    if (why) return s.kick(why);
 
     this.pendingNames.add(key);
     try {
-      // conta com senha (banco de dados): a senha vale em qualquer computador; sem ela, o token
-      // deste computador; e um computador sem token não entra num nome que tem senha
+      if (!this.authRequired) return await this._helloToken(s, name, msg);
+
+      // senha obrigatória
+      const blocked = this._loginBlocked(key, s.ip);
+      if (blocked) return s.kick(blocked);
       const acc = this.accounts.get(name);
-      let auth;
-      if (acc?.hasPassword && msg.account) {
-        if (!this.accounts.verify(name, String(msg.account))) return s.kick('Senha da conta incorreta.');
-        auth = await this.players.forceToken(name);
-      } else {
-        auth = await this.players.authenticate(name, msg.token);
-        if (!auth.ok) {
-          return s.kick(acc?.hasPassword ? 'Este nome tem conta neste servidor: digite a senha da conta na lista de servidores.' : auth.reason);
+      const typed = msg.account !== undefined && msg.account !== null && msg.account !== '' ? String(msg.account) : null;
+      if (acc?.hasPassword) {
+        if (typed === null) return await this._limboStart(s, name, 'login');
+        if (!this.accounts.verify(name, typed)) {
+          this._loginFailed(key, s.ip);
+          this.log.warn(`Senha da conta errada para ${name} (${s.ip})`);
+          return s.kick('Senha da conta incorreta.');
         }
-        if (auth.newToken && acc?.hasPassword) return s.kick('Este nome tem conta neste servidor: digite a senha da conta na lista de servidores.');
+        if (!s.open) return;
+        return await this._authOk(s, name, { welcome: true });
       }
-      if (!s.open) return; // desconectou enquanto autenticava
-      s.newToken = auth.newToken ?? null;
-      await this.admit(s, name, auth.record);
+      // nome sem senha: se já tem dono (token de outro computador), só o dono cria a senha
+      const rec = await this.players.load(name);
+      if (rec?.tokenHash) {
+        const auth = await this.players.authenticate(name, msg.token);
+        if (!auth.ok) {
+          return s.kick('Este nome já tem dono neste servidor. Entre pelo computador de sempre e crie a senha com /registrar, ou peça a um admin para liberar o nome.');
+        }
+      }
+      // senha digitada na lista de servidores: cria a conta com ela
+      if (typed !== null && !validPassword(typed) && typed.toLowerCase() !== key) {
+        if (!s.open) return;
+        this._register(name, typed, s.ip);
+        await this._authOk(s, name, { welcome: true });
+        s.system('Conta criada com a senha que você digitou na lista de servidores. Use-a sempre para entrar.');
+        return;
+      }
+      return await this._limboStart(s, name, 'register');
     } finally {
-      this.pendingNames.delete(key);
+      // na sala de espera o nome continua reservado até entrar ou sair
+      if (!s.limbo) this.pendingNames.delete(key);
     }
   }
 
+  /** Modo antigo (auth.required = false): o nome fica preso ao token; a senha da conta é opcional. */
+  async _helloToken(s, name, msg) {
+    const acc = this.accounts.get(name);
+    let auth;
+    if (acc?.hasPassword && msg.account) {
+      if (!this.accounts.verify(name, String(msg.account))) return s.kick('Senha da conta incorreta.');
+      auth = await this.players.forceToken(name);
+    } else {
+      auth = await this.players.authenticate(name, msg.token);
+      if (!auth.ok) {
+        return s.kick(acc?.hasPassword ? 'Este nome tem conta neste servidor: digite a senha da conta na lista de servidores.' : auth.reason);
+      }
+      if (auth.newToken && acc?.hasPassword) return s.kick('Este nome tem conta neste servidor: digite a senha da conta na lista de servidores.');
+    }
+    if (!s.open) return; // desconectou enquanto autenticava
+    s.newToken = auth.newToken ?? null;
+    await this.admit(s, name, auth.record);
+  }
+
+  /** Senha exigida? Sem banco de dados não há onde guardar senhas: volta ao modo do token. */
+  get authRequired() {
+    if (!this.cfg.auth?.required) return false;
+    if (!this.accounts.enabled) {
+      if (!this._warnedNoDb) this.log.warn('Senha obrigatória ligada, mas o banco de dados está desligado: os nomes ficam presos só ao token.');
+      this._warnedNoDb = true;
+      return false;
+    }
+    return true;
+  }
+
+  _loginBlocked(key, ip) {
+    const f = this.loginFails.get(`${key}|${ip}`);
+    if (!f?.until || f.until <= Date.now()) return null;
+    return `Senhas erradas demais. Tente de novo em ${Math.ceil((f.until - Date.now()) / 60000)} min.`;
+  }
+
+  /** Conta uma senha errada (por nome e IP); devolve true se bloqueou. */
+  _loginFailed(key, ip) {
+    const k = `${key}|${ip}`;
+    const A = this.cfg.auth ?? {};
+    if (this.loginFails.size > 5000) {
+      // não deixa a lista crescer sem fim: some com o que não está bloqueado agora
+      for (const [kk, f] of this.loginFails) if (!f.until || f.until <= Date.now()) this.loginFails.delete(kk);
+    }
+    let f = this.loginFails.get(k);
+    if (!f || (f.until && f.until <= Date.now())) f = { n: 0, until: 0 };
+    f.n++;
+    if (f.n >= (A.maxAttempts ?? 5)) f.until = Date.now() + (A.lockMinutes ?? 5) * 60_000;
+    this.loginFails.set(k, f);
+    return !!f.until;
+  }
+
+  _register(name, pw, ip) {
+    this.accounts.touch({ name, profile: null }, ip);
+    this.accounts.setPassword(name, pw);
+    this.log.info(`${name} criou a conta com senha`);
+  }
+
+  /** Senha conferida (ou conta criada): entra de verdade. Um token novo vai junto. */
+  async _authOk(s, name, { welcome }) {
+    this.loginFails.delete(`${name.toLowerCase()}|${s.ip}`);
+    const auth = await this.players.forceToken(name);
+    s.newToken = auth.newToken;
+    await this.admit(s, name, auth.record, { welcome });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Sala de espera: conectado, mas sem senha conferida. Vê o mundo de entrada, sem inventário, sem
+  // aparecer para ninguém e sem nada ser salvo, até /login ou /registrar.
+  // ---------------------------------------------------------------------------
+
+  async _limboStart(s, name, mode) {
+    if (!s.open) return;
+    const w = this.worlds.default();
+    s.limbo = { name, mode, tries: 0 };
+    this.limboByName.set(name.toLowerCase(), s);
+    s.id = this.nextId++;
+    s.world = w;
+    s.epoch++;
+    s.pos = w.spawnPoint();
+    s.rot = [0, 0];
+    s.flags = 0;
+    s.data = {};
+    const hint = mode === 'login' ? 'Digite /login <senha> no chat' : 'Crie sua senha: /registrar <senha> <senha>';
+    s.send({ t: 'welcome', ...this._welcomePayload(s), name, op: false, players: [], you: { p: s.pos, r: s.rot, f: 0, data: {} } });
+    s.title(mode === 'login' ? 'Bem-vindo de volta!' : 'Bem-vindo!', hint, 8);
+    const remind = () => {
+      if (mode === 'login') s.system(`O nome ${name} tem conta neste servidor. Digite /login <senha> no chat para entrar.`);
+      else s.system(`Para proteger o nome ${name}, crie uma senha: /registrar <senha> <senha> (pelo menos 6 caracteres). Nos próximos logins: /login <senha>, ou digite-a em "Senha da conta" na lista de servidores.`);
+    };
+    remind();
+    s.limbo.remind = setInterval(remind, 20_000);
+    s.limbo.timeout = setTimeout(() => {
+      if (s.limbo) s.kick(mode === 'login' ? 'Tempo esgotado para digitar a senha.' : 'Tempo esgotado para criar a senha.');
+    }, (this.cfg.auth?.loginTimeoutSec ?? 120) * 1000);
+    this.log.info(`${name} na sala de espera (${mode === 'login' ? 'falta a senha' : 'falta criar a senha'}), ${s.ip}`);
+  }
+
+  _limboEnd(s) {
+    if (!s.limbo) return;
+    clearInterval(s.limbo.remind);
+    clearTimeout(s.limbo.timeout);
+    const key = s.limbo.name.toLowerCase();
+    if (this.limboByName.get(key) === s) this.limboByName.delete(key);
+    this.pendingNames.delete(key);
+    s.limbo = null;
+  }
+
+  async _limboMsg(s, msg) {
+    const why = 'Entre na sua conta primeiro.';
+    switch (msg.t) {
+      case 'ping':
+        return s.send({ t: 'pong', n: msg.n });
+      case 'move':
+        // só para saber quais chunks mandar; nada é salvo nem mostrado aos outros
+        if (isVec(msg.p, 3)) s.pos = msg.p;
+        return;
+      case 'want':
+        return this._want(s, msg);
+      case 'block':
+        return s.send({ t: 'block_reject', x: msg.x, y: msg.y, z: msg.z, why });
+      case 'blocks':
+        return s.send({ t: 'blocks_reject', l: (Array.isArray(msg.l) ? msg.l : []).flatMap((b) => (Array.isArray(b) ? b.slice(0, 3) : [])) });
+      case 'paint':
+        return s.send({ t: 'paint_reject', x: msg.x, y: msg.y, z: msg.z, f: msg.f, why });
+      case 'chat':
+        return this._limboChat(s, String(msg.m ?? '').trim());
+      case 'menu_open':
+      case 'menu_click':
+        return s.send({ t: 'menu_msg', m: why });
+      case 'hello':
+        throw new ClientError('Já conectado.');
+      default:
+        return; // ready, data, respawn...: ignorados até entrar
+    }
+  }
+
+  async _limboChat(s, m) {
+    if (!s.chatBucket.take()) return s.system('Calma! Espere um pouco.');
+    const L = s.limbo;
+    const key = L.name.toLowerCase();
+    const [cmd, a, b] = m.startsWith('/') ? m.slice(1).split(/\s+/) : [''];
+    const c = cmd.toLowerCase();
+    if (['login', 'logar', 'entrar', 'l'].includes(c)) {
+      if (L.mode !== 'login') return s.system('Este nome ainda não tem senha. Crie: /registrar <senha> <senha>');
+      if (!a) return s.system('Uso: /login <senha>');
+      const blocked = this._loginBlocked(key, s.ip);
+      if (blocked) return s.kick(blocked);
+      if (!this.accounts.verify(L.name, a)) {
+        this.log.warn(`Senha da conta errada para ${L.name} (${s.ip})`);
+        if (this._loginFailed(key, s.ip) || ++L.tries >= (this.cfg.auth?.maxAttempts ?? 5)) return s.kick('Senhas erradas demais.');
+        return s.system('Senha incorreta. Tente de novo: /login <senha>');
+      }
+      return this._limboDone(s, 'Senha conferida. Bom jogo!');
+    }
+    if (['registrar', 'register', 'reg', 'cadastrar'].includes(c)) {
+      if (L.mode !== 'register' || this.accounts.get(L.name)?.hasPassword) return s.system('Este nome já tem senha: /login <senha>');
+      if (!a || !b) return s.system('Uso: /registrar <senha> <senha> (a mesma senha duas vezes)');
+      const bad = validPassword(a);
+      if (bad) return s.system(bad);
+      if (a !== b) return s.system('As duas senhas não são iguais. Uso: /registrar <senha> <senha>');
+      if (a.toLowerCase() === key) return s.system('A senha não pode ser o seu nome.');
+      this._register(L.name, a, s.ip);
+      return this._limboDone(s, 'Conta criada! Nos próximos logins: /login <senha> (ou digite a senha em "Senha da conta" na lista de servidores).');
+    }
+    return s.system(L.mode === 'login' ? 'Entre na sua conta primeiro: /login <senha>' : 'Crie sua senha primeiro: /registrar <senha> <senha>');
+  }
+
+  async _limboDone(s, message) {
+    const name = s.limbo.name;
+    this._limboEnd(s);
+    // confere de novo: um ban ou o servidor lotado podem ter acontecido nesse meio-tempo
+    const why = this.checkJoin(name, this.cfg.password, s.ip);
+    if (why) return s.kick(why);
+    this.pendingNames.add(name.toLowerCase());
+    try {
+      // "world" (e não outro "welcome"): o cliente recarrega a cena com o inventário e a posição de verdade
+      await this._authOk(s, name, { welcome: false });
+    } finally {
+      this.pendingNames.delete(name.toLowerCase());
+    }
+    s.system(message);
+  }
+
   /** Jogador autenticado entra no servidor (Voxelion ou Minecraft). */
-  async admit(s, name, rec) {
+  async admit(s, name, rec, { welcome = true } = {}) {
     rec.name = name;
     rec.lastJoin = new Date().toISOString();
     rec.lastIp = s.ip;
@@ -466,7 +678,7 @@ export class GameServer {
     this.byName.set(name.toLowerCase(), s);
     await this.players.save(rec);
     // sempre entra pelo mundo de entrada (lobby); a posição salva em cada mundo vale ao voltar a ele
-    await this._enterWorld(s, this.worlds.default(), { welcome: true });
+    await this._enterWorld(s, this.worlds.default(), { welcome });
     const prof = this.economy.profile(rec);
     prof.stats.joins = (prof.stats.joins ?? 0) + 1;
     this.broadcast({ t: 'chat', sys: true, m: this.economy.joinMessage(rec, s.name) }, s);
@@ -543,7 +755,8 @@ export class GameServer {
       s.newToken = null;
     } else {
       s.awaitingReady = true;
-      s.send({ t: 'world', ...this._welcomePayload(s) });
+      s.send({ t: 'world', token: s.newToken ?? undefined, ...this._welcomePayload(s) });
+      s.newToken = null;
     }
     this.broadcastWorld(w, { t: 'join', id: s.id, name: s.name, p: s.pos, r: s.rot, f: s.flags, ...this.economy.look(s) }, s);
     const game = this.games.get(w.id);
@@ -574,6 +787,7 @@ export class GameServer {
   }
 
   async _leave(s) {
+    this._limboEnd(s);
     if (!s.playing) return;
     s.playing = false;
     this.byName.delete(s.name.toLowerCase());
@@ -776,7 +990,7 @@ export class GameServer {
     if (!s.chatBucket.take()) return s.system('Calma! Você está mandando mensagens rápido demais.');
     if (m.startsWith('/')) {
       // senha nunca vai para o log
-      this.log.info(`${s.name} usou: ${/^\/conta\b/i.test(m) ? m.split(/\s+/).slice(0, 2).join(' ') + ' ***' : m}`);
+      this.log.info(`${s.name} usou: ${/^\/(conta|login|logar|entrar|l|registrar|register|reg|cadastrar)\b/i.test(m) ? m.split(/\s+/).slice(0, 2).join(' ') + ' ***' : m}`);
       return runCommand(this, s, m.slice(1));
     }
     if (this.games.get(s.world.id)?.onChat?.(s, m)) return; // ex.: nota no Build Battle

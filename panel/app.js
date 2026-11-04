@@ -168,6 +168,7 @@ function renderOverview() {
       stat('Memória', `${o.memoryMB} MB`),
       stat('Minecraft', mc.enabled ? (mc.running ? 'Ligado' : 'Erro') : 'Desligado', mc.enabled ? (mc.running ? `porta ${mc.port}` : mc.error ?? '') : 'modo de compatibilidade'),
     ),
+    o.database ? dbCheck(o.database) : null,
     storageCard(o.storage),
     h('div', { class: 'card' }, h('h3', {}, 'Online agora'), playersTable(o.online, false)),
     h('div', { class: 'card' }, h('h3', {}, 'Mundos'),
@@ -635,7 +636,7 @@ function renderSettings() {
     ),
     h('p', {}, 'Estado: ', mc.enabled ? (mc.running ? h('span', { class: 'tag on' }, `ouvindo na porta ${mc.port}`) : h('span', { class: 'tag warn' }, mc.error ?? 'não iniciou')) : h('span', { class: 'tag' }, 'desligado'), mc.version ? ` · Minecraft ${mc.version}` : ''),
   );
-  $('#tab-settings').replaceChildren(h('h2', {}, 'Configurações'), card, configCard(), databaseCard(), hudCard(s), mcCard);
+  $('#tab-settings').replaceChildren(h('h2', {}, 'Configurações'), card, safeCard(configCard, 'Exportar configuração'), safeCard(databaseCard, 'Banco de dados'), safeCard(() => hudCard(s), 'Placar'), mcCard);
 }
 
 /** Exportar a configuração num .zip e restaurar a partir dele. */
@@ -664,20 +665,44 @@ function configCard() {
     restore.disabled = false;
     status.textContent = '';
   });
-  const download = () => {
+  const dl = h('button', { class: 'primary' }, 'Baixar .zip');
+  const download = async () => {
     const q = new URLSearchParams({ worlds: worlds.checked ? '1' : '0', accounts: accounts.checked ? '1' : '0' });
-    const a = h('a', { href: `/api/admin/config/export?${q}`, download: '' });
-    document.body.append(a);
-    a.click();
-    a.remove();
+    dl.disabled = true;
+    status.textContent = 'Gerando o pacote...';
+    try {
+      const res = await fetch(`/api/admin/config/export?${q}`, { credentials: 'same-origin' });
+      if (res.status === 401) {
+        showLogin();
+        throw new Error('Sessão expirada: entre de novo.');
+      }
+      if (!res.ok || !res.headers.get('content-type')?.includes('zip')) {
+        const data = res.headers.get('content-type')?.includes('json') ? await res.json() : null;
+        throw new Error(data?.error ?? `Erro ${res.status} ao exportar (o servidor está com a versão nova?)`);
+      }
+      const blob = await res.blob();
+      const name = res.headers.get('content-disposition')?.match(/filename="?([^";]+)"?/)?.[1] ?? 'voxelion-config.zip';
+      const url = URL.createObjectURL(blob);
+      const a = h('a', { href: url, download: name });
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      toast(`Configuração exportada (${fmtBytes(blob.size)})`);
+    } catch (e) {
+      toast(e.message, true);
+    }
+    dl.disabled = false;
+    status.textContent = '';
   };
+  dl.addEventListener('click', download);
   return h('div', { class: 'card' },
     h('h3', {}, 'Exportar e restaurar a configuração'),
     h('p', { class: 'muted' }, 'Um .zip com tudo o que foi configurado: nome, MOTD, senha, placar, mundo de entrada, ops, bans, whitelist e as configurações de cada mundo (spawn, proteção, portais, minigames, lojinhas, parkour). Antes de uma atualização ou para montar o servidor em outro lugar, exporte; depois, restaure aqui.'),
     h('div', { class: 'row' },
       h('label', { class: 'check' }, accounts, 'Incluir contas, moedas e jogadores'),
       h('label', { class: 'check' }, worlds, 'Incluir os blocos dos mundos (arquivo maior)'),
-      h('button', { class: 'primary', onclick: download }, 'Baixar .zip'),
+      dl,
     ),
     h('div', { class: 'form', style: 'margin-top:12px' },
       h('label', {}, 'Restaurar de um .zip exportado', file),
@@ -685,6 +710,38 @@ function configCard() {
       status,
     ),
   );
+}
+
+/** ✔ ou ✖ do banco de dados (o servidor testa leitura e escrita a cada consulta). */
+function dbStatusLine(db) {
+  const ok = db.ok ?? (db.connected && !db.error);
+  return h('div', { class: `dbcheck ${ok ? 'ok' : 'bad'}` },
+    h('span', { class: 'mark' }, ok ? '✔' : '✖'),
+    h('div', {},
+      h('b', {}, ok ? 'Banco de dados conectado: tudo certo' : 'Banco de dados com problema'),
+      h('div', { class: 'muted' }, ok ? `${db.engine} ${db.version ?? ''} · leitura e escrita funcionando` : (db.error ?? 'não conectado')),
+    ),
+  );
+}
+
+function dbCheck(db) {
+  return h('div', { class: 'card' },
+    dbStatusLine(db),
+    h('p', { class: 'muted', style: 'margin:10px 0 0' },
+      db.passwordRequired
+        ? `Senha obrigatória: todo jogador cria a senha (/registrar) no primeiro login e entra com /login ou com a "Senha da conta". ${db.waiting ? `${db.waiting} na sala de espera agora.` : ''}`
+        : 'Senha opcional: o nome fica preso ao token do primeiro computador (auth.required = false ou banco desligado).'),
+  );
+}
+
+/** Monta um cartão; se ele der erro, mostra o erro no lugar sem apagar o resto da aba. */
+function safeCard(make, title) {
+  try {
+    return make();
+  } catch (e) {
+    console.error(e);
+    return h('div', { class: 'card' }, h('h3', {}, title), h('p', {}, h('span', { class: 'tag warn' }, 'erro'), ` ${e.message}`));
+  }
 }
 
 /** Banco de dados (SQLite) das contas. */
@@ -700,7 +757,7 @@ function databaseCard() {
     return box;
   }
   box.append(
-    h('p', {}, db.connected ? h('span', { class: 'tag on' }, 'conectado') : h('span', { class: 'tag warn' }, 'desligado'), ` ${db.engine} ${db.version ?? ''}`, db.error ? ` · erro: ${db.error}` : ''),
+    dbStatusLine(db),
     h('p', { class: 'muted' }, `${db.accounts} jogador(es) no banco, ${db.withPassword} com conta (senha) · ${fmtBytes(db.size)} · ${db.file}`),
     h('p', { class: 'muted' }, 'O banco é um arquivo SQLite no mesmo disco dos mundos (sem servidor de banco para instalar). Guarda usuário, senha (só o hash), moedas, itens da loja e estatísticas. Entra nos backups e na exportação de configuração.'),
   );

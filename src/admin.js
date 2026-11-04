@@ -351,6 +351,7 @@ export class AdminPanel {
         port: server.cfg.minecraft.port,
         error: server.mc ? (server.mc.error ?? null) : 'ainda não implementado',
       },
+      database: { ...server.accounts.status(), passwordRequired: server.authRequired, waiting: server.limboByName.size },
       online: this._online(),
       storage: { ...server.storage, backupsDir: server.backups?.dir, lastBackup: server.backups?.last ?? null },
     };

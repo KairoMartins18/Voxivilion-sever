@@ -21,6 +21,7 @@ function makeConfig(extra = {}) {
     autosaveSeconds: 3600,
     motd: '',
     admin: { password: 'segredo-de-teste' },
+    auth: { required: false }, // estes testes usam o modo do token; a senha obrigatória está em auth.test.js
     ...extra,
   });
 }

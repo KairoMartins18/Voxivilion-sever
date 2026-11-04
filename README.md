@@ -10,8 +10,9 @@ Servidor multiplayer dedicado do Voxelion, em Node.js. Os jogadores se conectam 
 - **Painel de administração** web em `/admin`: jogadores, mundos (criar por preset, enviar e
   baixar `.zip`, spawn, portais, proteção), minigames, moderação, console ao vivo e configurações.
 - **Lobby grande** com o logo do Voxelion em blocos, lojinhas, quiosques, jardins, parkour e portais.
-- **Contas** com senha num banco **SQLite** embutido (`data/voxelion.db`): usuário, moedas e perfil
-  guardados; com a senha, o jogador entra de qualquer computador.
+- **Contas com senha obrigatória** num banco **SQLite** embutido (`data/voxelion.db`): no primeiro
+  login o jogador cria a senha (`/registrar`), depois entra com `/login` ou com a *Senha da conta*
+  da lista de servidores; ninguém usa o nome de outro.
 - **Exportar/restaurar a configuração** num `.zip` (com mundos e contas, se quiser), para remontar o
   servidor depois de uma atualização sem configurar tudo de novo.
 - **Moedas, loja e perfil:** emblemas, títulos, cores, mensagem de entrada, skins e patentes, comprados
@@ -133,13 +134,23 @@ servidor de banco para instalar ou configurar. Ele fica no mesmo volume dos mund
 nuvem), entra nos backups automáticos e na exportação de configuração.
 
 - Todo jogador ganha uma linha no banco ao entrar, com as moedas, os itens da loja e as estatísticas.
-- **`/conta criar <senha> <senha>`** cria a senha da conta. Depois disso, em outro computador, o
-  jogador digita a senha no campo *Senha da conta* da lista de servidores. Sem a senha, o nome
-  continua preso ao computador onde entrou pela primeira vez (token).
+- **Senha obrigatória** (padrão, `auth.required`): quem conecta fica numa **sala de espera**: vê o
+  mundo de entrada, mas não constrói, não fala, não aparece para os outros e não recebe o
+  inventário. Nome novo: **`/registrar <senha> <senha>`** (mínimo 6 caracteres). Nome com senha:
+  **`/login <senha>`**. Quem preenche *Senha da conta* na lista de servidores entra direto (e, num
+  nome novo, a conta é criada com ela).
+- Senhas erradas: 5 seguidas (por nome e IP) bloqueiam por 5 minutos; quem não entra em 2 minutos
+  é desconectado. Quem tem a senha certa derruba alguém parado na sala de espera com o nome.
+- Nomes antigos sem senha continuam do computador original (token): só o dono cria a senha.
+- Para voltar ao modo antigo (senha opcional, nome preso ao token): `"auth": { "required": false }`
+  no `config.json` ou `REQUIRE_ACCOUNT=false`. Sem banco de dados a senha não tem onde ficar e o
+  servidor usa o modo antigo sozinho (o painel avisa).
+- `/conta criar <senha> <senha>` ainda serve no modo antigo.
 - `/conta senha <atual> <nova>` troca a senha; `/conta` mostra o estado.
 - As senhas são guardadas só como hash (scrypt) e nunca aparecem no log nem no chat.
 - Painel: *Jogadores → Contas* lista e procura as contas; **Liberar nome** tira senha e token (para
-  quem esqueceu a senha). *Configurações → Banco de dados* mostra o estado e o tamanho. Pelo console:
+  quem esqueceu a senha). A *Visão geral* e *Configurações → Banco de dados* mostram um ✔ quando o banco está conectado e
+  funcionando (o servidor testa leitura e escrita), e se a senha é obrigatória. Pelo console:
   `conta_resetar <jogador>`.
 
 ### Exportar e restaurar a configuração

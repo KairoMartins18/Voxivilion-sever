@@ -13,7 +13,11 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { createRequire } from 'node:module';
+
+// carregado na hora de abrir: num Node sem node:sqlite o servidor sobe mesmo assim (contas desligadas)
+// em vez de cair no import e deixar a versão anterior no ar
+const require = createRequire(import.meta.url);
 
 const SCRYPT_N = 16384;
 
@@ -55,6 +59,12 @@ export class Accounts {
   /** Abre (e cria, se preciso) o banco. Um erro não derruba o servidor: fica em this.error. */
   open() {
     try {
+      let DatabaseSync;
+      try {
+        ({ DatabaseSync } = require('node:sqlite'));
+      } catch {
+        throw new Error(`este Node (${process.version}) não tem node:sqlite; use Node 22.15 ou mais novo`);
+      }
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
       this.db = new DatabaseSync(this.file);
       this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 3000;');
@@ -92,6 +102,21 @@ export class Accounts {
     return { accounts: Number(r.n), withPassword: Number(r.p) };
   }
 
+  /**
+   * Teste de verdade: lê e consegue a trava de escrita (sem gravar nada).
+   * Devolve null se está tudo certo, senão o motivo.
+   */
+  check() {
+    if (!this.db) return this.error ?? 'banco não aberto';
+    try {
+      this.db.prepare('SELECT 1 AS ok').get();
+      this.db.exec('BEGIN IMMEDIATE; ROLLBACK;');
+      return null;
+    } catch (err) {
+      return err.message;
+    }
+  }
+
   status() {
     let size = 0;
     try {
@@ -99,7 +124,8 @@ export class Accounts {
     } catch {
       size = 0;
     }
-    return { engine: 'SQLite', version: this.db ? this.db.prepare('SELECT sqlite_version() AS v').get().v : null, file: this.file, size, connected: this.enabled, error: this.error, ...this.count() };
+    const problem = this.check();
+    return { engine: 'SQLite', version: this.db ? this.db.prepare('SELECT sqlite_version() AS v').get().v : null, file: this.file, size, connected: this.enabled, ok: !problem, error: problem, ...this.count() };
   }
 
   _row(r) {

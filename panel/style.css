@@ -111,3 +111,9 @@ details[open] summary { margin-bottom: 10px; }
 .hud-preview .l { min-height: 1.45em; }
 .hud-layout { display: grid; grid-template-columns: 1fr auto; gap: 18px; align-items: start; }
 @media (max-width: 800px) { .hud-layout { grid-template-columns: 1fr; } }
+
+.dbcheck { display: flex; align-items: center; gap: 12px; }
+.dbcheck .mark { font-size: 22px; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; flex: none; }
+.dbcheck.ok .mark { background: rgba(93, 220, 138, .15); color: var(--ok); }
+.dbcheck.bad .mark { background: rgba(255, 99, 99, .15); color: #ff6b6b; }
+.dbcheck.bad b { color: #ff6b6b; }

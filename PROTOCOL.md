@@ -23,8 +23,13 @@ Cliente → servidor (primeira mensagem, até 10 s após conectar):
 { "t": "hello", "proto": 1, "version": "1.1.0", "name": "Kairo", "token": "...", "password": "...", "account": "..." }
 ```
 
-- `account`: senha da conta (quem criou com `/conta criar`). Com ela o login vale mesmo sem o token
-  deste computador, e o `welcome` traz um token novo. Um nome com conta não entra sem token nem senha.
+- `account`: senha da conta (o campo *Senha da conta* da lista de servidores). Certa: entra direto e
+  o `welcome` traz um token novo. Errada: `kick`. Num nome sem senha, cria a conta com ela.
+- **Senha obrigatória** (padrão no servidor): sem `account`, o login cai na **sala de espera**: chega
+  um `welcome` normal (mundo de entrada, `you.data` vazio, sem token, `players` vazio) e mensagens de
+  chat pedindo `/registrar <senha> <senha>` (nome novo) ou `/login <senha>`. Até lá só `chat`, `move`,
+  `want` e `ping` valem (`block`/`paint` voltam como `*_reject`). Com a senha certa chega um `world`
+  com o inventário e a posição de verdade (e `token`); responda `ready` como numa troca de mundo.
 
 - `version` = `Game.game_version()`. Com `strictVersion`, maior.menor tem de ser igual à do servidor.
 - `token`: omitido no primeiro login no servidor. Não há contas: o primeiro login **reserva o nome**
