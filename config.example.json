@@ -1,0 +1,40 @@
+{
+  "host": "0.0.0.0",
+  "port": 7777,
+  "serverName": "Servidor Voxelion",
+  "motd": "Bem-vindo ao servidor!",
+  "maxPlayers": 20,
+  "password": "",
+  "whitelist": false,
+  "trustProxy": false,
+
+  "gameVersion": "1.1.0",
+  "strictVersion": true,
+
+  "dataDir": "./data",
+  "world": {
+    "dir": "./world",
+    "name": "Mundo do Servidor",
+    "seed": "",
+    "mode": 0,
+    "type": 0
+  },
+
+  "viewDistance": 8,
+  "entityDistance": 6,
+  "reach": 10,
+  "maxSpeed": 60,
+  "dayMinutes": 15,
+  "tickRate": 20,
+  "autosaveSeconds": 120,
+
+  "limits": {
+    "blocksPerSecond": 40,
+    "blockBurst": 400,
+    "chatPerSecond": 1,
+    "chatBurst": 5,
+    "chunkRequestsPerSecond": 200,
+    "maxMessageBytes": 262144,
+    "maxBatchBlocks": 4096
+  }
+}

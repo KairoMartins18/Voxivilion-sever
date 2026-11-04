@@ -1,0 +1,23 @@
+{
+  "name": "voxelion-server",
+  "version": "0.1.0",
+  "description": "Servidor multiplayer dedicado do Voxelion (WebSocket)",
+  "license": "ISC",
+  "author": "Kairo Martins",
+  "type": "module",
+  "main": "src/index.js",
+  "bin": {
+    "voxelion-server": "src/index.js"
+  },
+  "engines": {
+    "node": ">=22.15"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "ws": "^8.22.1"
+  }
+}

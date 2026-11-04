@@ -1,0 +1,99 @@
+# Protocolo do servidor Voxelion (v1)
+
+WebSocket com mensagens de texto JSON. Cada mensagem é um objeto com o tipo em `t`.
+Conexão: `ws://host:7777/` (ou `wss://` atrás de um proxy com TLS). No Godot, use `WebSocketPeer`.
+
+## Ideia geral
+
+- **O terreno não passa pela rede.** Cada cliente gera o terreno a partir da `seed` e do `type`
+  do mundo (exatamente como no singleplayer). O servidor guarda e distribui só as **alterações**:
+  blocos trocados e pinturas, no mesmo formato `.vrg` que o jogo usa em `regions/`.
+- Blocos são identificados pelo **nome** (`"stone"`, `"oak_log"`, `"air"`...), nunca pelo id
+  numérico, que muda entre versões e mods. Use `BlockDB.id(nome)` / `BlockDB.keys[id]`.
+- O cliente aplica as próprias edições na hora (otimista) e desfaz se receber `block_reject`.
+- Coordenadas de bloco são inteiras e absolutas. Chunk = `x >> 4`, `z >> 4` (16×16, altura 450).
+- Faces das pinturas: índice 0..5 na ordem de `ChunkMesher.NORMALS`: +X, -X, +Y, -Y, +Z, -Z.
+- Cores: `[r, g, b, a]` de 0 a 255.
+
+## Login
+
+Cliente → servidor (primeira mensagem, até 10 s após conectar):
+
+```json
+{ "t": "hello", "proto": 1, "version": "1.1.0", "name": "Kairo", "token": "...", "password": "..." }
+```
+
+- `version` = `Game.game_version()`. Com `strictVersion`, maior.menor tem de ser igual à do servidor.
+- `token`: omitido no primeiro login no servidor. Não há contas: o primeiro login **reserva o nome**
+  e o `welcome` traz um `token` que o cliente deve guardar **por servidor** (ex.: em
+  `user://servers.cfg`) e mandar sempre. Sem ele, o nome não pode ser usado de novo
+  (um admin libera com `/resetauth <nome>`).
+- `password`: só se o servidor tiver senha (veja `password` em `/status`).
+
+Servidor → cliente:
+
+```json
+{
+  "t": "welcome", "proto": 1, "id": 3, "name": "Kairo",
+  "token": "só no primeiro login",
+  "server": { "name": "...", "motd": "..." },
+  "world": { "name": "...", "seed": 123, "mode": 0, "type": 0, "terrain_enabled": true,
+             "imported": false, "gen_version": 3, "game_version": "1.1.0" },
+  "time": 0.1, "dayMinutes": 15, "viewDistance": 8, "op": false,
+  "you": { "p": [x, y, z] | null, "r": [yaw, pitch], "f": 0, "data": { } },
+  "players": [ { "id": 2, "name": "Ana", "p": [x, y, z] | null, "r": [yaw, pitch], "f": 0 } ]
+}
+```
+
+- `you.p == null`: jogador novo num mundo sem spawn definido. O cliente acha o chão como num mundo
+  novo e manda a posição no primeiro `move`.
+- `you.data`: o que o cliente mandou por último em `data` (inventário, vida...).
+
+Se o login falhar, chega `{ "t": "kick", "reason": "..." }` e a conexão fecha.
+
+## Cliente → servidor
+
+| t | campos | uso |
+|---|---|---|
+| `move` | `p: [x,y,z]`, `r: [yaw,pitch]`, `f: int` | posição dos pés, ~10–20 vezes/s. `f` = bits livres para o cliente (ex.: 1 voando, 2 agachado) |
+| `want` | `c: [[cx,cz], ...]` (até 256) | pede as alterações dos chunks ao carregá-los. Só chunks até `viewDistance + 2` do jogador |
+| `block` | `x, y, z, b: "nome"` | quebrar = `b: "air"` |
+| `blocks` | `l: [[x,y,z,"nome"], ...]` (até 4096) | edição em massa (editor). Só criativo ou op |
+| `paint` | `x, y, z, f: 0..5, c: [r,g,b,a] \| null` | pintar uma face (`null` limpa) |
+| `chat` | `m: "texto"` | começando com `/` vira comando |
+| `data` | `d: { ... }` (até 64 KB) | estado só do cliente para o servidor guardar (inventário, armadura, vida, fome, spawn) |
+| `ping` | `n: any` | responde `pong` com o mesmo `n` (para medir latência) |
+
+## Servidor → cliente
+
+| t | campos | quando |
+|---|---|---|
+| `chunk` | `cx, cz, pal: [nomes], b: [lx,lz,y,i, ...], p: [lx,lz,y,face,r,g,b,a, ...]` | resposta a `want` (sempre vem, mesmo vazio). `i` indexa `pal` |
+| `block` | `x, y, z, b, by` | alguém por perto alterou um bloco |
+| `blocks` | `l: [[x,y,z,"nome"], ...], by` | edição em massa |
+| `block_reject` | `x, y, z, why` | sua edição foi recusada: desfaça localmente |
+| `blocks_reject` | `l: [x,y,z, ...]` | itens recusados de um `blocks` |
+| `paint` / `paint_reject` | como acima | |
+| `moves` | `l: [id,x,y,z,yaw,pitch,f, ...]` (grupos de 7) | posições dos jogadores próximos, a cada tick |
+| `join` | `id, name, p, r, f` | alguém entrou |
+| `leave` | `id` | alguém saiu |
+| `teleport` | `p: [x,y,z]`, `r?` | o servidor moveu você (comando `/tp` ou correção de velocidade) |
+| `chat` | `m`, `from?`, `id?`, `sys?`, `private?` | `sys: true` = mensagem do sistema |
+| `time` | `v: 0..1` | hora do dia (a cada 10 s e após `/time`). Igual a `time_of_day` do jogo |
+| `op` | `v: bool` | ganhou/perdeu permissão de admin |
+| `error` | `m, ref` | mensagem inválida (`ref` = tipo que causou). Erros demais derrubam a conexão |
+| `kick` | `reason` | vai ser desconectado |
+| `pong` | `n` | |
+
+## Regras do servidor
+
+- **Alcance**: `block`/`paint` a mais de `reach` blocos dos olhos do jogador são recusados (ops ignoram).
+- **Velocidade**: deslocamentos acima de `maxSpeed` blocos/s geram `teleport` de volta.
+- **Limites**: baldes de fichas para edições, chat e pedidos de chunk (veja `limits` no config).
+- Edições, pinturas e posições só são enviadas a quem está perto (`viewDistance` / `entityDistance`).
+
+## HTTP
+
+`GET /status` →
+`{ name, motd, protocol, gameVersion, password: bool, players: { online, max, list }, world: { name, mode, type } }`
+— útil para uma lista de servidores no menu do jogo.
