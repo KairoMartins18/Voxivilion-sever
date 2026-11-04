@@ -1,4 +1,5 @@
-// Registro persistente de cada jogador: world/players/<nome>.json
+// Registro persistente de cada jogador: data/players/<nome>.json
+// (com o banco de dados ligado, o perfil — moedas, loja, estatísticas — vem do banco: onLoad/onSave)
 //
 // Não existem contas no Voxelion, então o nome é "reservado" no primeiro login: o servidor gera um
 // token secreto, devolve ao cliente e guarda só o hash. Nos próximos logins o cliente precisa mandar
@@ -16,6 +17,8 @@ export class PlayerStore {
   constructor(dir, legacy = null) {
     this.dir = dir;
     this.legacy = legacy;
+    this.onLoad = null; // (rec) => void: o banco de dados completa o registro
+    this.onSave = null; // (rec) => void: e grava o perfil
     fs.mkdirSync(dir, { recursive: true });
   }
 
@@ -29,6 +32,7 @@ export class PlayerStore {
       try {
         const rec = JSON.parse(await fsp.readFile(this._file(name, dir), 'utf8'));
         if (dir === this.legacy) rec._legacy = true;
+        this.onLoad?.(rec);
         return rec;
       } catch (err) {
         if (err.code !== 'ENOENT') throw err;
@@ -44,7 +48,7 @@ export class PlayerStore {
       if (!f.endsWith('.json')) continue;
       try {
         const r = JSON.parse(await fsp.readFile(path.join(this.dir, f), 'utf8'));
-        out.push({ name: r.name, firstJoin: r.firstJoin, lastSeen: r.lastSeen ?? r.lastJoin, lastIp: r.lastIp, world: r.world });
+        out.push({ name: r.name, firstJoin: r.firstJoin ?? r.profile?.firstJoin, lastSeen: r.lastSeen ?? r.lastJoin, lastIp: r.lastIp, world: r.world, coins: r.profile?.coins ?? 0, owned: r.profile?.owned?.length ?? 0 });
       } catch {
         // arquivo corrompido: ignora na listagem
       }
@@ -58,6 +62,15 @@ export class PlayerStore {
     const tmp = `${file}.tmp`;
     await fsp.writeFile(tmp, JSON.stringify(rec, null, 2));
     await fsp.rename(tmp, file);
+    this.onSave?.(rec);
+  }
+
+  /** Senha da conta conferida: entra mesmo sem o token deste computador e recebe um novo. */
+  async forceToken(name) {
+    const rec = (await this.load(name)) ?? { name, firstJoin: new Date().toISOString() };
+    const newToken = crypto.randomBytes(24).toString('base64url');
+    rec.tokenHash = hash(newToken);
+    return { ok: true, record: rec, newToken };
   }
 
   /**

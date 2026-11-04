@@ -1,6 +1,7 @@
 // Comandos do servidor. Valem no console (sender = null, sempre admin) e no chat com "/" (só ops,
 // exceto os marcados como públicos).
 
+import { validPassword } from './accounts.js';
 import { PLAYER_NAME_RE } from './constants.js';
 
 const COMMANDS = {
@@ -256,6 +257,133 @@ const COMMANDS = {
       await ctx.server.sendToWorld(ctx.sender, w);
     },
   },
+  menu: {
+    public: true,
+    usage: 'menu',
+    desc: 'abre o menu do servidor (também a tecla N)',
+    run(ctx) {
+      if (ctx.sender) ctx.server.economy.open(ctx.sender, 'main');
+    },
+  },
+  loja: {
+    public: true,
+    usage: 'loja',
+    desc: 'abre a loja',
+    run(ctx) {
+      if (ctx.sender) ctx.server.economy.open(ctx.sender, 'shop');
+    },
+  },
+  perfil: {
+    public: true,
+    usage: 'perfil [jogador]',
+    desc: 'o seu perfil ou o de outro jogador',
+    run(ctx) {
+      if (ctx.sender) ctx.server.economy.open(ctx.sender, ctx.args[0] ? `profile:${ctx.args[0]}` : 'profile');
+    },
+  },
+  moedas: {
+    public: true,
+    usage: 'moedas',
+    desc: 'quantas moedas você tem',
+    run(ctx) {
+      if (ctx.sender) ctx.reply(`Você tem ${ctx.server.economy.coins(ctx.sender)} moedas.`);
+    },
+  },
+  diario: {
+    public: true,
+    usage: 'diario',
+    desc: 'pega o bônus diário de moedas',
+    run(ctx) {
+      if (ctx.sender) ctx.server.economy.daily(ctx.sender);
+    },
+  },
+  pagar: {
+    public: true,
+    usage: 'pagar <jogador> <quantidade>',
+    desc: 'passa moedas suas para outro jogador',
+    async run(ctx) {
+      const s = ctx.sender;
+      const eco = ctx.server.economy;
+      const n = Math.floor(Number(ctx.args[1]));
+      const o = ctx.server.byName.get(String(ctx.args[0] ?? '').toLowerCase());
+      if (!s) return;
+      if (!o || !(n > 0)) return ctx.reply('Uso: /pagar <jogador online> <quantidade>');
+      if (o === s) return ctx.reply('Não dá para pagar a si mesmo.');
+      if (eco.coins(s) < n) return ctx.reply(`Você só tem ${eco.coins(s)} moedas.`);
+      eco.add(s, -n);
+      eco.add(o, n, `de ${s.name}`);
+      ctx.reply(`Você mandou ${n} moedas para ${o.name}.`);
+      ctx.server.log.info(`${s.name} pagou ${n} moedas a ${o.name}`);
+    },
+  },
+  moedas_dar: {
+    usage: 'moedas_dar <jogador> <quantidade>',
+    desc: 'dá (ou tira, com número negativo) moedas de um jogador',
+    async run(ctx) {
+      const n = Math.floor(Number(ctx.args[1]));
+      const name = String(ctx.args[0] ?? '');
+      if (!name || !Number.isFinite(n)) return ctx.reply('Uso: moedas_dar <jogador> <quantidade>');
+      const o = ctx.server.byName.get(name.toLowerCase());
+      if (o) ctx.server.economy.add(o, n, n > 0 ? 'presente da administração' : '');
+      else {
+        const rec = await ctx.server.players.load(name);
+        if (!rec) return ctx.reply(`${name} nunca entrou aqui.`);
+        ctx.server.economy.addOffline(rec, n);
+        await ctx.server.players.save(rec);
+      }
+      ctx.reply(`${name}: ${n > 0 ? '+' : ''}${n} moedas.`);
+    },
+  },
+  conta: {
+    public: true,
+    usage: 'conta [criar <senha> <senha> | senha <atual> <nova>]',
+    desc: 'cria uma conta com senha (para entrar de qualquer computador) ou troca a senha',
+    run(ctx) {
+      const s = ctx.sender;
+      const acc = ctx.server.accounts;
+      if (!s) return ctx.reply('Use no jogo.');
+      if (!acc.enabled) return ctx.reply('O banco de dados do servidor está desligado: contas indisponíveis.');
+      const [sub, a, b] = ctx.args;
+      const row = acc.get(s.name);
+      if (!sub) {
+        return ctx.reply(row?.hasPassword
+          ? `Sua conta ${s.name} tem senha: entre de qualquer computador digitando-a na lista de servidores. Trocar: /conta senha <atual> <nova>`
+          : 'Você ainda não tem senha. /conta criar <senha> <senha> protege seu nome, moedas e itens e deixa você entrar de qualquer computador.');
+      }
+      if (sub === 'criar') {
+        if (row?.hasPassword) return ctx.reply('Sua conta já tem senha. Para trocar: /conta senha <atual> <nova>');
+        const bad = validPassword(a);
+        if (bad) return ctx.reply(bad);
+        if (a !== b) return ctx.reply('As duas senhas não são iguais. Uso: /conta criar <senha> <senha>');
+        acc.setPassword(s.name, a);
+        s.hasAccount = true;
+        ctx.server.log.info(`${s.name} criou uma conta com senha`);
+        s.title('Conta criada!', 'Suas moedas e seu nome estão guardados', 3);
+        return ctx.reply('Conta criada. Em outro computador, digite esta senha no campo "Senha da conta" da lista de servidores.');
+      }
+      if (sub === 'senha') {
+        if (!row?.hasPassword) return ctx.reply('Você ainda não tem senha: /conta criar <senha> <senha>');
+        if (!acc.verify(s.name, a)) return ctx.reply('Senha atual incorreta.');
+        const bad = validPassword(b);
+        if (bad) return ctx.reply(bad);
+        acc.setPassword(s.name, b);
+        ctx.server.log.info(`${s.name} trocou a senha da conta`);
+        return ctx.reply('Senha trocada.');
+      }
+      return ctx.reply('Uso: /conta, /conta criar <senha> <senha> ou /conta senha <atual> <nova>');
+    },
+  },
+  conta_resetar: {
+    usage: 'conta_resetar <jogador>',
+    desc: 'tira a senha da conta (o jogador cria outra) e o token do nome',
+    async run(ctx) {
+      const name = String(ctx.args[0] ?? '');
+      if (!name) return ctx.reply('Uso: conta_resetar <jogador>');
+      const a = ctx.server.accounts.setPassword(name, null);
+      const b = await ctx.server.players.resetAuth(name);
+      ctx.reply(a || b ? `Conta de ${name} sem senha e sem token: o próximo login com esse nome fica com ele.` : `${name} não tem conta.`);
+    },
+  },
   send: {
     usage: 'send <jogador> <mundo>',
     desc: 'leva um jogador para outro mundo',
@@ -314,7 +442,7 @@ export async function runCommand(server, sender, line, replyTo = null) {
     return reply(cmd ? 'Você não tem permissão para esse comando.' : `Comando desconhecido: ${name}. Use /help.`);
   }
   try {
-    await cmd.run({ server, sender, reply, admin }, args);
+    await cmd.run({ server, sender, reply, admin, args }, args);
   } catch (err) {
     server.log.error(`Comando /${name}: ${err.stack ?? err}`);
     reply('Erro ao executar o comando.');

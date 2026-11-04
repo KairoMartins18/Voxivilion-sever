@@ -10,6 +10,7 @@
 //   tick(dt), status(), stop()
 
 import { BuildBattle } from './build_battle.js';
+import { Lobby } from './lobby.js';
 import { OneBlock } from './oneblock.js';
 import { Plots } from './plots.js';
 import { Skyblock } from './skyblock.js';
@@ -19,6 +20,7 @@ export const MINIGAMES = {
   oneblock: OneBlock,
   skyblock: Skyblock,
   plots: Plots,
+  lobby: Lobby,
 };
 
 /** Chaves do estado interno que o painel não mostra como opção. */

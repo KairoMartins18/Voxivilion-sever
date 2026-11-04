@@ -1,5 +1,13 @@
-# Render (Blueprint). O disco persistente exige plano pago: no plano grátis o serviço dorme
-# sem jogadores e o mundo é apagado a cada deploy/reinício.
+# Render (Blueprint). Os mundos ficam no disco persistente montado em /srv (worlds/, data/,
+# backups/). Ele exige plano pago: no grátis não há disco e tudo some a cada deploy.
+#
+# Proteções contra perder os mundos num deploy:
+#  - REQUIRE_VOLUME=true: se o disco não estiver montado em /srv, o servidor NÃO sobe (o deploy
+#    falha e o Render mantém a versão anterior no ar), em vez de rodar num disco temporário;
+#  - com disco, o Render para a instância antiga antes de subir a nova (nunca duas gravando juntas);
+#    ao receber o SIGTERM o servidor salva tudo, e maxShutdownDelaySeconds dá tempo para isso;
+#  - a cada vez que sobe (cada deploy), um backup .zip de cada mundo vai para /srv/backups antes de
+#    o código novo mexer neles; mais um a cada 6 h (os 4 últimos de cada mundo ficam).
 services:
   - type: web
     name: voxelion-server
@@ -8,9 +16,14 @@ services:
     plan: starter
     numInstances: 1
     healthCheckPath: /status
+    maxShutdownDelaySeconds: 60
     envVars:
       - key: TRUST_PROXY
         value: "true"
+      - key: REQUIRE_VOLUME
+        value: "true"
+      - key: ADMIN_PASSWORD
+        sync: false
       - key: VOXELION_PASSWORD
         sync: false
       - key: OPS

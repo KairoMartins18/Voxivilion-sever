@@ -10,8 +10,11 @@ import { applySettings, loadSettings } from './config.js';
 import { BLOCK_NAME_RE, PLAYER_NAME_RE, PROTOCOL_VERSION, WORLD_HEIGHT, chunkOf, regionOf } from './constants.js';
 import { runCommand } from './commands.js';
 import { loadLists } from './lists.js';
+import { Accounts, validPassword } from './accounts.js';
+import { Economy } from './economy.js';
 import { HudManager } from './hud.js';
 import { createMinigame } from './minigames/index.js';
+import { Backups, checkVolume } from './persistence.js';
 import { PlayerStore } from './players.js';
 import { TokenBucket } from './ratelimit.js';
 import { WorldManager } from './worlds.js';
@@ -59,6 +62,8 @@ class Session {
     this.blockBucket = new TokenBucket(L.blocksPerSecond, L.blockBurst);
     this.chatBucket = new TokenBucket(L.chatPerSecond, L.chatBurst);
     this.chunkBucket = new TokenBucket(L.chunkRequestsPerSecond, L.chunkRequestsPerSecond * 2);
+    this.menuBucket = new TokenBucket(6, 12);
+    this.menuOpen = null;
   }
 
   get isOp() {
@@ -100,13 +105,18 @@ class Session {
     return c ? Math.max(Math.abs(c[0] - cx), Math.abs(c[1] - cz)) : Infinity;
   }
 
-  teleport(p, r) {
+  /**
+   * Move o jogador. ground: o servidor não conhece o terreno gerado; o cliente põe o jogador no
+   * chão da coluna x, z e a primeira posição perto dela vale, seja qual for a altura.
+   */
+  teleport(p, r, { ground = false } = {}) {
     this.pos = [...p];
     if (r) this.rot = [...r];
     this.lastTeleportAt = Date.now();
     this.lastMoveAt = Date.now();
     this.moved = true;
-    this.send({ t: 'teleport', p: this.pos, r: r ?? undefined });
+    this.groundAt = ground ? { x: p[0], z: p[2], until: Date.now() + 15_000 } : null;
+    this.send({ t: 'teleport', p: this.pos, r: r ?? undefined, ground: ground || undefined });
   }
 
   /**
@@ -134,6 +144,7 @@ export class GameServer {
     this.nextId = 1;
     this.games = new Map(); // id do mundo -> minigame rodando
     this.hudManager = new HudManager(this);
+    this.economy = new Economy(this);
     this.startedAt = Date.now();
   }
 
@@ -146,10 +157,31 @@ export class GameServer {
     for (const name of cfg._ops ?? []) {
       if (PLAYER_NAME_RE.test(name) && !this.lists.ops.has(name)) await this.lists.ops.add(name, { name });
     }
+    // na nuvem: sem volume persistente os mundos somem no próximo deploy (REQUIRE_VOLUME=true barra)
+    this.storage = checkVolume(cfg, this.log);
+    if (!cfg.backups.dir) cfg.backups.dir = path.join(path.dirname(cfg.worldsDir), 'backups');
     this.worlds = new WorldManager(cfg, this.log);
     await this.worlds.load();
+    // contas e perfis no banco SQLite (data/voxelion.db); aberto antes do backup de início
+    this.accounts = new Accounts(this, path.join(cfg.dataDir, 'voxelion.db')).open();
+    this.backups = new Backups(this);
+    // backup antes de os minigames (código novo do deploy) mexerem nos mundos
+    if (cfg.backups.enabled && cfg.backups.onStart) await this.backups.run('ao iniciar');
+    this.backups.start();
     for (const w of this.worlds.list()) this._attachGame(w);
     this.players = new PlayerStore(path.join(cfg.dataDir, 'players'), path.join(cfg.world.dir, 'players'));
+    // contas e perfis no banco SQLite (data/voxelion.db): o perfil do banco vale sobre o arquivo
+    this.players.onLoad = (rec) => {
+      const row = this.accounts.get(rec.name);
+      if (row?.profile) rec.profile = row.profile;
+    };
+    this.players.onSave = (rec) => {
+      try {
+        this.accounts.saveProfile(rec);
+      } catch (err) {
+        this.log.error(`Banco de dados: perfil de ${rec.name} não foi gravado: ${err.message}`);
+      }
+    };
     this.admin = new AdminPanel(this);
 
     this.http = http.createServer((req, res) => this._http(req, res));
@@ -326,7 +358,7 @@ export class GameServer {
       return this._hello(s, msg);
     }
     // trocou de mundo: o que o cliente mandou antes de saber disso é do mundo anterior
-    if (s.awaitingReady && !['ready', 'chat', 'ping'].includes(msg.t)) return;
+    if (s.awaitingReady && !['ready', 'chat', 'ping', 'menu_open', 'menu_click'].includes(msg.t)) return;
     switch (msg.t) {
       case 'move':
         return this._move(s, msg);
@@ -349,6 +381,9 @@ export class GameServer {
         return;
       case 'ping':
         return s.send({ t: 'pong', n: msg.n });
+      case 'menu_open':
+      case 'menu_click':
+        return this._menuMsg(s, msg);
       case 'hello':
         throw new ClientError('Já conectado.');
       default:
@@ -388,8 +423,20 @@ export class GameServer {
 
     this.pendingNames.add(key);
     try {
-      const auth = await this.players.authenticate(name, msg.token);
-      if (!auth.ok) return s.kick(auth.reason);
+      // conta com senha (banco de dados): a senha vale em qualquer computador; sem ela, o token
+      // deste computador; e um computador sem token não entra num nome que tem senha
+      const acc = this.accounts.get(name);
+      let auth;
+      if (acc?.hasPassword && msg.account) {
+        if (!this.accounts.verify(name, String(msg.account))) return s.kick('Senha da conta incorreta.');
+        auth = await this.players.forceToken(name);
+      } else {
+        auth = await this.players.authenticate(name, msg.token);
+        if (!auth.ok) {
+          return s.kick(acc?.hasPassword ? 'Este nome tem conta neste servidor: digite a senha da conta na lista de servidores.' : auth.reason);
+        }
+        if (auth.newToken && acc?.hasPassword) return s.kick('Este nome tem conta neste servidor: digite a senha da conta na lista de servidores.');
+      }
       if (!s.open) return; // desconectou enquanto autenticava
       s.newToken = auth.newToken ?? null;
       await this.admit(s, name, auth.record);
@@ -408,11 +455,21 @@ export class GameServer {
     s.name = name;
     s.record = rec;
     s.playing = true;
+    this.economy.profile(rec); // cria o perfil antes de registrar no banco
+    try {
+      const row = this.accounts.touch(rec, s.ip);
+      if (row?.profile) rec.profile = row.profile;
+      s.hasAccount = !!row?.hasPassword;
+    } catch (err) {
+      this.log.error(`Banco de dados: login de ${name} não foi registrado: ${err.message}`);
+    }
     this.byName.set(name.toLowerCase(), s);
     await this.players.save(rec);
     // sempre entra pelo mundo de entrada (lobby); a posição salva em cada mundo vale ao voltar a ele
     await this._enterWorld(s, this.worlds.default(), { welcome: true });
-    this.broadcast({ t: 'chat', sys: true, m: `${s.name} entrou no jogo.` }, s);
+    const prof = this.economy.profile(rec);
+    prof.stats.joins = (prof.stats.joins ?? 0) + 1;
+    this.broadcast({ t: 'chat', sys: true, m: this.economy.joinMessage(rec, s.name) }, s);
     this.log.info(`${s.name} entrou (${s.ip}${s.kind === 'minecraft' ? ', Minecraft' : ''}), ${this.byName.size}/${this.cfg.maxPlayers} online`);
     if (this.cfg.motd) s.system(this.cfg.motd);
     this.hudManager.welcome(s);
@@ -457,7 +514,7 @@ export class GameServer {
       viewDistance: this.cfg.viewDistance,
       op: s.isOp,
       you: { p: s.pos, r: s.rot, f: s.flags, data: s.data },
-      players: others.map((o) => ({ id: o.id, name: o.name, p: o.pos, r: o.rot, f: o.flags })),
+      players: others.map((o) => ({ id: o.id, name: o.name, p: o.pos, r: o.rot, f: o.flags, ...this.economy.look(o) })),
     };
   }
 
@@ -488,7 +545,7 @@ export class GameServer {
       s.awaitingReady = true;
       s.send({ t: 'world', ...this._welcomePayload(s) });
     }
-    this.broadcastWorld(w, { t: 'join', id: s.id, name: s.name, p: s.pos, r: s.rot, f: s.flags }, s);
+    this.broadcastWorld(w, { t: 'join', id: s.id, name: s.name, p: s.pos, r: s.rot, f: s.flags, ...this.economy.look(s) }, s);
     const game = this.games.get(w.id);
     s.gameHud = null;
     this.hudManager.reset(s); // o cliente limpa o placar ao trocar de cena
@@ -544,10 +601,16 @@ export class GameServer {
   _move(s, msg) {
     if (!isVec(msg.p, 3) || msg.p[1] < -64 || msg.p[1] > WORLD_HEIGHT + 64) throw new ClientError('Posição inválida.');
     const now = Date.now();
+    const g = s.groundAt;
+    let landed = false;
+    if (g && now < g.until && Math.abs(msg.p[0] - g.x) <= 3 && Math.abs(msg.p[2] - g.z) <= 3) {
+      s.groundAt = null; // o cliente achou o chão: aceita a altura que ele mandou
+      landed = true;
+    } else if (g && now >= g.until) s.groundAt = null;
     // logo depois de um teleporte do servidor o cliente ainda pode mandar a posição antiga
-    if (now - s.lastTeleportAt < 1000 && s.pos && Math.hypot(msg.p[0] - s.pos[0], msg.p[1] - s.pos[1], msg.p[2] - s.pos[2]) > 4) return;
+    if (!landed && now - s.lastTeleportAt < 1000 && s.pos && Math.hypot(msg.p[0] - s.pos[0], msg.p[1] - s.pos[1], msg.p[2] - s.pos[2]) > 4) return;
     if (!s.pos) s.firstPos = msg.p; // jogador novo: o cliente achou o chão sozinho; vale como spawn
-    if (s.pos) {
+    if (s.pos && !landed) {
       const dt = Math.max(0.05, (now - s.lastMoveAt) / 1000);
       const d = Math.hypot(msg.p[0] - s.pos[0], msg.p[1] - s.pos[1], msg.p[2] - s.pos[2]);
       if (d > this.cfg.maxSpeed * dt + 8) {
@@ -712,12 +775,24 @@ export class GameServer {
     if (!m) return;
     if (!s.chatBucket.take()) return s.system('Calma! Você está mandando mensagens rápido demais.');
     if (m.startsWith('/')) {
-      this.log.info(`${s.name} usou: ${m}`);
+      // senha nunca vai para o log
+      this.log.info(`${s.name} usou: ${/^\/conta\b/i.test(m) ? m.split(/\s+/).slice(0, 2).join(' ') + ' ***' : m}`);
       return runCommand(this, s, m.slice(1));
     }
     if (this.games.get(s.world.id)?.onChat?.(s, m)) return; // ex.: nota no Build Battle
     this.log.chat(`<${s.name}> ${m}`);
-    this.broadcast({ t: 'chat', from: s.name, id: s.id, m });
+    // fmt: o nome com patente/emblema/título/cor (códigos &x); mc: a cor da mensagem
+    this.broadcast({ t: 'chat', from: s.name, id: s.id, m, fmt: this.economy.formatName(s.record, s.name), mc: this.economy.chatColor(s.record) ?? undefined });
+  }
+
+  /** Menus do servidor (loja, perfil, jogos). */
+  _menuMsg(s, msg) {
+    if (!s.menuBucket.take()) return;
+    if (msg.t === 'menu_open') {
+      const id = String(msg.id ?? 'main').slice(0, 64);
+      return this.economy.open(s, id);
+    }
+    return this.economy.click(s, String(msg.menu ?? '').slice(0, 64), String(msg.item ?? '').slice(0, 64));
   }
 
   /** Estado do jogador que só o cliente entende (inventário, vida, fome...), salvo pelo servidor. */
@@ -752,6 +827,7 @@ export class GameServer {
   _tick(dt) {
     for (const w of this.worlds.list()) w.tick(dt, this.cfg.dayMinutes);
     this.hudManager.tick(dt);
+    this.economy.tick(dt);
     for (const g of this.games.values()) {
       try {
         g.tick?.(dt);
@@ -865,6 +941,7 @@ export class GameServer {
       clearInterval(this.pingTimer);
       clearInterval(this.saveTimer);
       for (const g of this.games.values()) g.stop();
+      this.backups?.stop();
       await this.onStopping?.();
       const all = [...this.sessions];
       for (const s of all) s.kick(reason);
@@ -874,6 +951,7 @@ export class GameServer {
       await Promise.all(all.map((s) => s.queue));
       for (const s of [...this.byName.values()]) await this._leave(s);
       await this.worlds.saveAll();
+      this.accounts?.close();
       this.admin?.close();
       await new Promise((r) => this.wss.close(() => r()));
       const closed = new Promise((r) => this.http.close(() => r()));

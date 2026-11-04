@@ -11,7 +11,7 @@ export const HUD_DEFAULTS = {
   logo: true,
   welcomeTitle: true, // título com o logo ao entrar no servidor
   title: '&b{server}',
-  lines: ['&7Jogador', '&f{player}', '', '&7Mundo', '&d{world}', '', '&7Online: &a{online}&7/{max}', '&7Neste mundo: &f{here}'],
+  lines: ['&7Jogador', '&f{player}', '&7Patente: &b{rank}', '&7Moedas: &6{coins} ⛃', '', '&7Mundo', '&d{world}', '', '&7Online: &a{online}&7/{max}', '', '&7Tecla &eN&7: menu e loja'],
   footer: '&5voxelion',
 };
 
@@ -49,6 +49,8 @@ export class HudManager {
       y: Math.floor(p[1]),
       z: Math.floor(p[2]),
       op: s.isOp ? 'admin' : '',
+      coins: srv.economy?.coins(s) ?? 0,
+      rank: srv.economy?.rank(s.record)?.name ?? 'Membro',
     };
   }
 

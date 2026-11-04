@@ -77,6 +77,7 @@ export class OneBlock extends IslandGame {
     if (phase !== before) {
       s.title(`Fase: ${PHASES[phase].name}`, `${isl.broken} blocos quebrados`, 4);
       this.say(`${s.name} chegou à fase ${PHASES[phase].name}!`);
+      this.server.economy.add(s, 30, `fase ${PHASES[phase].name}`);
     }
   }
 

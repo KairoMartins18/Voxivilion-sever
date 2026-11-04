@@ -34,6 +34,17 @@ export const DEFAULTS = {
   // Placar lateral com o logo (o painel edita; veja src/hud.js)
   hud: {},
 
+  // Backups .zip de cada mundo (src/persistence.js). dir vazio = "backups" ao lado de worldsDir
+  // (na nuvem: /srv/backups, no mesmo volume). onStart: um backup a cada vez que o servidor sobe,
+  // ou seja, a cada deploy, antes de a versão nova mexer nos mundos.
+  backups: {
+    enabled: true,
+    onStart: true,
+    everyHours: 6,
+    keep: 4,
+    dir: '',
+  },
+
   // Primeiro mundo, criado só se não houver nenhum. "dir" também carrega um mundo antigo (versões
   // anteriores usavam uma pasta só, ./world).
   world: {
@@ -89,6 +100,8 @@ const ENV_KEYS = {
   OPS: ['_ops', (v) => v.split(',').map((s) => s.trim()).filter(Boolean)],
   ADMIN_PASSWORD: ['admin.password', String],
   DEFAULT_WORLD: ['defaultWorld', String],
+  BACKUP_HOURS: ['backups.everyHours', Number],
+  BACKUP_KEEP: ['backups.keep', Number],
 };
 
 // O que o painel pode mudar em tempo de execução (gravado em data/settings.json, vale sobre tudo).
@@ -139,6 +152,7 @@ export function loadConfig(file = process.env.VOXELION_CONFIG ?? 'config.json') 
   cfg.dataDir = path.resolve(base, cfg.dataDir);
   cfg.worldsDir = path.resolve(base, cfg.worldsDir);
   cfg.world.dir = path.resolve(base, cfg.world.dir);
+  if (cfg.backups.dir) cfg.backups.dir = path.resolve(base, cfg.backups.dir);
   cfg._file = fs.existsSync(abs) ? abs : null;
   return cfg; // o data/settings.json (painel) é aplicado pelo GameServer ao iniciar
 }

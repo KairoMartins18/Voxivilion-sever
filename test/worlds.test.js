@@ -145,7 +145,7 @@ test('painel: desligado sem cabeçalho, senha errada, login', async () => {
 });
 
 test('painel cria mundos pelos presets; lobby vira entrada', async () => {
-  for (const [id, preset] of [['build', 'build_battle'], ['ob', 'oneblock'], ['lobby', 'lobby']]) {
+  for (const [id, preset] of [['build', 'build_battle'], ['ob', 'oneblock'], ['lobby', 'lobby_simple']]) {
     const r = await panel.call('/worlds', { method: 'POST', body: { id, preset } });
     assert.equal(r.status, 200, JSON.stringify(r.body));
   }
@@ -156,7 +156,7 @@ test('painel cria mundos pelos presets; lobby vira entrada', async () => {
   const lobby = r.body.worlds.find((w) => w.id === 'lobby');
   assert.equal(lobby.protected, true);
   assert.deepEqual(lobby.portals.map((p) => p.target), ['world', 'build', 'ob']);
-  assert.equal(r.body.worlds.find((w) => w.id === 'build').game.plots, 8);
+  assert.equal(r.body.worlds.find((w) => w.id === 'build').game.plots, 12);
 });
 
 test('jogador antigo mantém o token e a posição no mundo antigo', async () => {
@@ -405,7 +405,7 @@ test('Skyblock: ilha em L com árvore, água e lava; /ilha reiniciar refaz', asy
 });
 
 test('plots: ruas protegidas, /plot auto, dono, amigo e borda', async () => {
-  let r = await panel.call('/worlds', { method: 'POST', body: { id: 'plots', preset: 'plots' } });
+  let r = await panel.call('/worlds', { method: 'POST', body: { id: 'plots', preset: 'plots_flat' } });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   await server.games.get('plots').ready;
   const w = server.worlds.get('plots');
@@ -444,4 +444,242 @@ test('plots: ruas protegidas, /plot auto, dono, amigo e borda', async () => {
   assert.equal(await w.getMod(17, 55, 2), 'stone');
   await a.close();
   await b.close();
+});
+
+test('backups: um ao subir, outro pelo painel, download e limite de cópias', async () => {
+  const dir = path.join(tmp, 'backups');
+  assert.ok(fs.readdirSync(dir).some((f) => /^world-.*\.zip$/.test(f))); // feito ao iniciar
+  server.cfg.backups.keep = 1;
+  let r = await panel.call('/backups', { method: 'POST' });
+  assert.equal(r.status, 200);
+  assert.ok(r.body.files.length >= 1);
+  const worldZips = fs.readdirSync(dir).filter((f) => /^world-\d/.test(f));
+  assert.equal(worldZips.length, 1); // só o mais novo fica
+  r = await panel.call(`/backups/${worldZips[0]}`);
+  assert.equal(r.status, 200);
+  assert.equal(r.body.subarray(0, 2).toString(), 'PK');
+  assert.equal((await panel.call('/backups/..%2Fdata%2Fsettings.json')).status, 404);
+});
+
+test('volume: REQUIRE_VOLUME barra o servidor quando os mundos não estão num volume separado', async () => {
+  const { checkVolume } = await import('../src/persistence.js');
+  const cfg = { worldsDir: path.join(tmp, 'v', 'worlds'), dataDir: path.join(tmp, 'v', 'data') };
+  const log = { info() {}, error() {} };
+  assert.throws(() => checkVolume(cfg, log, { REQUIRE_VOLUME: 'true' }, tmp), /NÃO está num volume persistente/);
+  assert.equal(checkVolume(cfg, log, { RENDER: 'true' }, tmp).persistent, false); // só avisa
+  assert.equal(checkVolume(cfg, log, {}, tmp).persistent, null); // fora da nuvem não confere
+});
+
+test('plots no mundo normal: natureza livre, spawn protegido, terreno 64x64, bordas e teleporte até o chão', async () => {
+  let r = await panel.call('/worlds', { method: 'POST', body: { id: 'surv', preset: 'plots' } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const w = server.worlds.get('surv');
+  assert.equal(w.meta.type, 0);
+  const a = new Client();
+  const b = new Client();
+  await a.join('Lenhador');
+  await b.join('Mineira');
+  for (const c of [a, b]) c.send({ t: 'chat', m: '/world surv' });
+  const wa = await a.switched();
+  await b.switched();
+  assert.equal(wa.spawn, null); // o servidor não conhece o relevo
+  // o primeiro a pisar no chão define o spawn
+  a.send({ t: 'move', p: [10.5, 70, 10.5], r: [0, 0], f: 0 });
+  assert.deepEqual((await a.wait('spawn')).p, [10.5, 70, 10.5]);
+  a.send({ t: 'block', x: 12, y: 69, z: 12, b: 'air' });
+  assert.match((await a.wait('block_reject')).why, /spawn/);
+  a.send({ t: 'chat', m: '/plot auto' });
+  const tp = await a.wait('teleport', (m) => m.ground === true, 4000);
+  const [px, pz] = [Math.floor(tp.p[0] / 64), Math.floor(tp.p[2] / 64)];
+  assert.equal(tp.p[0], px * 64 + 32.5);
+  const borders = await a.wait('borders', (m) => m.l.some((x) => x[4] === '#55ff55'));
+  assert.ok(borders.l.some((x) => x[0] === px * 64 && x[2] === px * 64 + 64));
+  // o cliente achou o chão bem mais baixo: a altura dele vale (sem "rápido demais")
+  a.send({ t: 'move', p: [tp.p[0], 64, tp.p[2]], r: [0, 0], f: 0 });
+  a.send({ t: 'block', x: Math.floor(tp.p[0]), y: 64, z: Math.floor(tp.p[2]) + 1, b: 'oak_planks' });
+  await new Promise((res) => setTimeout(res, 150));
+  assert.equal(await w.getMod(Math.floor(tp.p[0]), 64, Math.floor(tp.p[2]) + 1), 'oak_planks');
+  // natureza fora do spawn e dos terrenos: qualquer um mexe
+  server.byName.get('mineira').teleport([200.5, 70, 200.5]);
+  await new Promise((res) => setTimeout(res, 1100));
+  b.send({ t: 'move', p: [200.5, 70, 200.5], r: [0, 0], f: 0 });
+  b.send({ t: 'block', x: 201, y: 69, z: 201, b: 'air' });
+  await new Promise((res) => setTimeout(res, 150));
+  assert.equal(await w.getMod(201, 69, 201), 'air');
+  await a.close();
+  await b.close();
+});
+
+test('lobby grande: lojinha abre o menu, compra, equipa, chat formatado e parkour', async () => {
+  let r = await panel.call('/worlds', { method: 'POST', body: { id: 'hub', preset: 'lobby' } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const w = server.worlds.get('hub');
+  const cfg = w.settings.minigame;
+  assert.ok(cfg.zones.length >= 9);
+  assert.ok(w.settings.portals.length >= 3);
+  assert.equal(await w.getMod(0, 64 + 5, 0), 'amethyst_block'); // topo da fonte
+  const a = new Client();
+  const b = new Client();
+  await a.join('Comprador');
+  await b.join('Ouvinte');
+  server.economy.add(server.byName.get('comprador'), 1000);
+  a.send({ t: 'chat', m: '/world hub' });
+  const wa = await a.switched();
+  assert.deepEqual(wa.spawn, [0.5, 65, 16.5]);
+  // vai até o balcão da loja de emblemas
+  const zone = cfg.zones.find((z) => z.menu === 'cat:emblemas');
+  const at = [zone.min[0] + 0.5, zone.min[1], zone.min[2] + 0.5];
+  server.byName.get('comprador').teleport(at);
+  await new Promise((res) => setTimeout(res, 1100));
+  a.drain();
+  a.send({ t: 'move', p: at, r: [0, 0], f: 0 });
+  const menu = await a.wait('menu', (m) => m.id === 'cat:emblemas');
+  const star = menu.items.find((i) => i.id === 'item:badge_star');
+  assert.equal(star.state, 'buy');
+  a.send({ t: 'menu_click', menu: 'cat:emblemas', item: 'item:badge_star' });
+  const after = await a.wait('menu', (m) => m.id === 'cat:emblemas');
+  assert.equal(after.items.find((i) => i.id === 'item:badge_star').state, 'equipped');
+  assert.equal(after.coins, menu.coins - 150);
+  // compra sem moedas suficientes
+  a.send({ t: 'menu_click', menu: 'cat:patentes', item: 'item:rank_lenda' });
+  assert.match((await a.wait('menu_msg')).m, /patente|Faltam/);
+  // o chat leva o nome formatado
+  a.send({ t: 'chat', m: 'oi' });
+  const c = await b.wait('chat', (m) => m.from === 'Comprador');
+  assert.match(c.fmt, /★/);
+  // parkour: largada -> checkpoints -> chegada
+  const pk = cfg.parkour;
+  const stand = (p) => [p[0] + 0.5, p[1] + 1, p[2] + 0.5];
+  const s = server.byName.get('comprador');
+  for (const p of [pk.start, ...pk.checkpoints, pk.end]) {
+    s.teleport(stand(p));
+    server.games.get('hub').onMove(s);
+  }
+  await a.wait('title', (m) => m.text === 'Parkour completo!');
+  const prof = server.economy.profile(s.record);
+  assert.equal(prof.stats.parkour, 1);
+  assert.ok(prof.owned.includes('tag_parkour'));
+  await a.close();
+  await b.close();
+});
+
+test('Build Battle: câmaras de vidro, menu da câmara troca o piso e a votação é dentro da câmara', async () => {
+  let r = await panel.call('/worlds', { method: 'POST', body: { id: 'bb2', preset: 'build_battle' } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const w = server.worlds.get('bb2');
+  const cfg = w.settings.minigame;
+  assert.equal(cfg.plotSize, 21);
+  const { x0, z0 } = cfg.plots[0];
+  assert.equal(await w.getMod(x0 - 1, 71, z0 + 5), 'glass'); // parede
+  assert.equal(await w.getMod(x0 + 5, 64 + 25, z0 + 5), 'glass'); // teto
+  assert.equal(await w.getMod(x0 + 5, 64, z0 + 5), 'grass'); // piso
+  await panel.call('/worlds/bb2', { method: 'PATCH', body: { gameConfig: { countdownSeconds: 0, buildSeconds: 30, voteSeconds: 5, resultsSeconds: 1 } } });
+  await server.games.get('bb2').ready;
+  const a = new Client();
+  const b = new Client();
+  await a.join('Camareira');
+  await b.join('Vizinha2');
+  for (const c of [a, b]) c.send({ t: 'chat', m: '/world bb2' });
+  await a.switched();
+  await b.switched();
+  const ta = await a.wait('teleport', () => true, 4000);
+  const game = server.games.get('bb2');
+  const i = game.plotOf(server.byName.get('camareira'));
+  const box = game._box(i);
+  assert.ok(ta.p[0] > box.x0 && ta.p[0] < box.x1 + 1);
+  // tecla N: o menu principal traz as opções da câmara
+  a.send({ t: 'menu_open', id: 'main' });
+  const main = await a.wait('menu', (m) => m.id === 'main');
+  assert.equal(main.items[0].id, 'game:chamber');
+  a.send({ t: 'menu_click', menu: 'main', item: 'game:chamber' });
+  await a.wait('menu', (m) => m.id === 'game:chamber');
+  a.send({ t: 'menu_click', menu: 'game:chamber', item: 'game:floor' });
+  const floors = await a.wait('menu', (m) => m.id === 'game:floor');
+  assert.ok(floors.items.length >= 20);
+  a.send({ t: 'menu_click', menu: 'game:floor', item: 'game:floor:sand' });
+  const again = await a.wait('menu', (m) => m.id === 'game:floor');
+  assert.equal(again.items.find((x) => x.id === 'game:floor:sand').state, 'equipped');
+  assert.equal(await w.getMod(box.x0 + 3, 64, box.z0 + 3), 'sand');
+  // a parede é protegida
+  a.send({ t: 'move', p: ta.p, r: [0, 0], f: 0 });
+  a.send({ t: 'block', x: box.x0 - 1, y: 66, z: Math.floor(ta.p[2]), b: 'air' });
+  assert.match((await a.wait('block_reject')).why, /lote/);
+  // votação: todo mundo vai para dentro da câmara da vez
+  game.timer = 0;
+  game.tick(0.01);
+  const v = await b.wait('teleport', (m) => m.p[1] > 66, 4000);
+  const first = game._box(game.order[0]);
+  assert.ok(v.p[0] > first.x0 && v.p[0] < first.x1 + 1 && v.p[2] > first.z0 && v.p[2] < first.z1 + 1);
+  await a.close();
+  await b.close();
+});
+
+test('contas: /conta criar protege o nome, a senha entra de outro computador e o perfil fica no banco', async () => {
+  const a = new Client();
+  const w1 = await a.join('Contista');
+  assert.ok(w1.token);
+  a.send({ t: 'chat', m: '/conta criar abc123 abc123' });
+  await a.wait('chat', (m) => /Conta criada/.test(m.m));
+  server.economy.add(server.byName.get('contista'), 77);
+  await a.close();
+  await new Promise((r) => setTimeout(r, 100));
+  const row = server.accounts.get('Contista');
+  assert.equal(row.hasPassword, true);
+  assert.equal(row.profile.coins, row.coins);
+  assert.ok(row.coins >= 277);
+  // outro computador (sem token): sem senha não entra
+  let b = new Client();
+  await b.open;
+  b.send({ t: 'hello', proto: PROTOCOL_VERSION, version: '1.1.0', name: 'Contista' });
+  assert.match((await b.wait('kick')).reason, /senha da conta/);
+  b = new Client();
+  await b.open;
+  b.send({ t: 'hello', proto: PROTOCOL_VERSION, version: '1.1.0', name: 'Contista', account: 'errada1' });
+  assert.match((await b.wait('kick')).reason, /incorreta/);
+  b = new Client();
+  await b.open;
+  b.send({ t: 'hello', proto: PROTOCOL_VERSION, version: '1.1.0', name: 'Contista', account: 'abc123' });
+  const w2 = await b.wait('welcome');
+  assert.ok(w2.token && w2.token !== w1.token); // token novo para este computador
+  b.send({ t: 'chat', m: '/moedas' });
+  assert.match((await b.wait('chat', (m) => /moedas/.test(m.m))).m, new RegExp(`${row.coins}`));
+  await b.close();
+  // painel: lista e "liberar nome"
+  let r = await panel.call('/accounts?q=contis');
+  assert.equal(r.body.list[0].hasPassword, true);
+  assert.equal(r.body.status.engine, 'SQLite');
+  r = await panel.call('/accounts/Contista/reset', { method: 'POST' });
+  assert.equal(server.accounts.get('Contista').hasPassword, false);
+  // a senha nunca vai para o log
+  assert.ok(!server.log.backlog().some((l) => /abc123/.test(l.m ?? l)));
+});
+
+test('exportar e restaurar a configuração (com mundos e contas)', async () => {
+  await panel.call('/settings', { method: 'PUT', body: { motd: 'Antes da atualização' } });
+  const sky = server.worlds.get('sky');
+  const isl = Object.values(sky.settings.minigame.islands)[0];
+  let r = await panel.call('/config/export?worlds=1&accounts=1');
+  assert.equal(r.status, 200);
+  const zip = r.body;
+  assert.equal(zip.subarray(0, 2).toString(), 'PK');
+  // "atualização" bagunçou tudo
+  await panel.call('/settings', { method: 'PUT', body: { motd: 'outra coisa' } });
+  await panel.call('/worlds/hub', { method: 'PATCH', body: { portals: [] } });
+  r = await panel.call('/worlds/sky', { method: 'DELETE' });
+  assert.equal(r.status, 200);
+  assert.equal(server.worlds.get('sky'), null);
+  r = await panel.call('/config/import', { method: 'POST', raw: zip });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(server.cfg.motd, 'Antes da atualização');
+  assert.ok(r.body.created.includes('sky'));
+  assert.ok(server.worlds.get('hub').settings.portals.length >= 3);
+  // a ilha do Skyblock voltou com os blocos
+  const back = server.worlds.get('sky');
+  const [cx, cy, cz] = server.games.get('sky').center(isl);
+  assert.equal(await back.getMod(cx, cy, cz), 'grass');
+  assert.equal(r.body.accounts, true);
+  assert.ok(server.accounts.get('Contista'));
+  // zip qualquer é recusado
+  r = await panel.call('/config/import', { method: 'POST', raw: Buffer.from(zipSync({ 'x.txt': strToU8('oi') })) });
+  assert.equal(r.status, 400);
 });

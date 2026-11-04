@@ -71,7 +71,7 @@ const fmtTime = (s) => {
 };
 const fmtBytes = (b) => (b > 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b > 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.round(b / 1e3)} KB`);
 const MODES = ['Sobrevivência', 'Criativo'];
-const GAME_LABEL = { build_battle: 'Build Battle', oneblock: 'OneBlock', skyblock: 'Skyblock', plots: 'Plots' };
+const GAME_LABEL = { build_battle: 'Build Battle', oneblock: 'OneBlock', skyblock: 'Skyblock', plots: 'Plots', lobby: 'Lobby' };
 
 // ---------------------------------------------------------------------------
 // Login e navegação
@@ -168,6 +168,7 @@ function renderOverview() {
       stat('Memória', `${o.memoryMB} MB`),
       stat('Minecraft', mc.enabled ? (mc.running ? 'Ligado' : 'Erro') : 'Desligado', mc.enabled ? (mc.running ? `porta ${mc.port}` : mc.error ?? '') : 'modo de compatibilidade'),
     ),
+    storageCard(o.storage),
     h('div', { class: 'card' }, h('h3', {}, 'Online agora'), playersTable(o.online, false)),
     h('div', { class: 'card' }, h('h3', {}, 'Mundos'),
       h('table', {},
@@ -175,6 +176,26 @@ function renderOverview() {
         state.worlds.map((w) => h('tr', {}, h('td', {}, w.name, ' ', h('span', { class: 'muted' }, `(${w.id})`)), h('td', {}, worldTags(w)), h('td', {}, w.players.length))),
       ),
     ),
+  );
+}
+
+function storageCard(st) {
+  const last = st?.lastBackup;
+  return h('div', { class: 'card' },
+    h('h3', {}, 'Armazenamento e backups'),
+    st?.persistent === false
+      ? h('p', {}, h('span', { class: 'tag warn' }, 'Disco temporário'), ' Os mundos NÃO estão num volume persistente: o próximo deploy apaga tudo. Monte o disco da plataforma em /srv (no Render: Disk com mount path /srv).')
+      : h('p', { class: 'muted' }, st?.persistent ? 'Mundos num volume persistente: sobrevivem aos deploys.' : 'Rodando fora da nuvem: os mundos ficam na pasta do servidor.'),
+    h('p', { class: 'muted' }, last ? `Último backup: ${new Date(last.at).toLocaleString('pt-BR')} (${last.reason}), ${last.files.length} mundo(s)${last.error ? ` · ERRO: ${last.error}` : ''}` : 'Nenhum backup ainda.', ` · pasta ${st?.backupsDir ?? ''}`),
+    h('div', { class: 'row' },
+      h('button', { class: 'small', onclick: () => act(() => api('/backups', { method: 'POST' }), 'Backup feito') }, 'Fazer backup agora'),
+      h('button', { class: 'small', onclick: async () => {
+        const r = await api('/backups');
+        const box = $('#backup-list');
+        box.replaceChildren(r.list.length ? h('table', {}, r.list.slice(0, 30).map((b) => h('tr', {}, h('td', {}, h('a', { href: `/api/admin/backups/${b.file}` }, b.file)), h('td', {}, fmtBytes(b.size))))) : h('p', { class: 'muted' }, 'Nenhum backup.'));
+      } }, 'Ver backups'),
+    ),
+    h('div', { id: 'backup-list' }),
   );
 }
 
@@ -195,11 +216,12 @@ function worldTags(w) {
 function playersTable(list, actions) {
   if (!list.length) return h('p', { class: 'muted' }, 'Ninguém online.');
   return h('table', {},
-    h('tr', {}, h('th', {}, 'Nome'), h('th', {}, 'Mundo'), h('th', {}, 'Posição'), h('th', {}, 'IP'), actions ? h('th', {}, 'Ações') : null),
+    h('tr', {}, h('th', {}, 'Nome'), h('th', {}, 'Mundo'), h('th', {}, 'Moedas'), h('th', {}, 'Posição'), h('th', {}, 'IP'), actions ? h('th', {}, 'Ações') : null),
     list.map((p) =>
       h('tr', {},
         h('td', {}, p.name, ' ', p.op ? h('span', { class: 'tag accent' }, 'op') : null, p.kind === 'minecraft' ? h('span', { class: 'tag' }, 'Minecraft') : null),
         h('td', {}, p.world),
+        h('td', {}, `${p.coins ?? 0} ⛃`, p.rank ? h('span', { class: 'tag accent' }, p.rank) : null),
         h('td', { class: 'muted' }, p.pos ? p.pos.join(', ') : '-'),
         h('td', { class: 'muted' }, p.ip),
         actions ? h('td', {}, playerActions(p)) : null,
@@ -214,6 +236,7 @@ function playerActions(p) {
   return h('div', { class: 'row' },
     sel,
     h('button', { class: 'small', onclick: () => act(() => post('send', { world: sel.value }), `${p.name} enviado para ${sel.value}`) }, 'Enviar'),
+    h('button', { class: 'small', onclick: () => { const n = Number(prompt(`Moedas para ${p.name} (negativo tira):`, '100')); if (n) act(() => post('coins', { amount: n }), `${n > 0 ? '+' : ''}${n} moedas para ${p.name}`); } }, 'Moedas'),
     h('button', { class: 'small', onclick: () => { const text = prompt(`Mensagem para ${p.name}:`); if (text) act(() => post('message', { text }), 'Mensagem enviada'); } }, 'Mensagem'),
     h('button', { class: 'small', onclick: () => act(() => post(p.op ? 'deop' : 'op'), p.op ? 'Op removido' : `${p.name} agora é op`) }, p.op ? 'Tirar op' : 'Dar op'),
     h('button', { class: 'small danger', onclick: () => { const reason = prompt(`Motivo para expulsar ${p.name}:`, ''); if (reason !== null) act(() => post('kick', { reason }), `${p.name} expulso`); } }, 'Expulsar'),
@@ -225,13 +248,42 @@ function renderPlayers() {
   if (typing()) return;
   const { online, known } = state.players;
   known.sort((a, b) => String(b.lastSeen).localeCompare(String(a.lastSeen)));
+  const accSearch = h('input', { placeholder: 'procurar conta', value: state.accSearch ?? '' });
+  const accBox = h('div', {});
+  const loadAccounts = async () => {
+    state.accSearch = accSearch.value;
+    const r = await api(`/accounts?q=${encodeURIComponent(accSearch.value)}`);
+    state.db = r.status;
+    state.accList = r.list;
+    drawAccounts(r);
+  };
+  const drawAccounts = (r) => {
+    accBox.replaceChildren(r.list.length
+      ? h('table', {},
+        h('tr', {}, h('th', {}, 'Nome'), h('th', {}, 'Conta'), h('th', {}, 'Moedas'), h('th', {}, 'Último login'), h('th', {}, '')),
+        r.list.map((a) => h('tr', {},
+          h('td', {}, a.name),
+          h('td', {}, a.hasPassword ? h('span', { class: 'tag on' }, 'com senha') : h('span', { class: 'tag' }, 'só token')),
+          h('td', {}, `${a.coins} ⛃`),
+          h('td', { class: 'muted' }, a.lastLogin ? new Date(a.lastLogin).toLocaleString('pt-BR') : '-'),
+          h('td', {}, h('button', { class: 'small danger', onclick: () => confirm(`Tirar a senha e o token de ${a.name}? O próximo login com esse nome fica com ele.`) && act(() => api(`/accounts/${a.name}/reset`, { method: 'POST' }), `Conta de ${a.name} liberada`).then(loadAccounts) }, 'Liberar nome')),
+        )))
+      : h('p', { class: 'muted' }, 'Nenhuma conta.'));
+  };
+  accSearch.addEventListener('change', loadAccounts);
+  if (state.accList) drawAccounts({ list: state.accList });
+  loadAccounts().catch(() => {});
   $('#tab-players').replaceChildren(
     h('h2', {}, 'Jogadores'),
+    h('div', { class: 'card' }, h('h3', {}, 'Contas (banco de dados)'),
+      h('p', { class: 'muted' }, 'Quem cria conta (/conta criar no jogo) entra de qualquer computador com a senha. "Liberar nome" serve para quem esqueceu a senha.'),
+      h('div', { class: 'row' }, accSearch, h('button', { class: 'small', onclick: loadAccounts }, 'Procurar')),
+      accBox),
     h('div', { class: 'card' }, h('h3', {}, `Online (${online.length})`), playersTable(online, true)),
     h('div', { class: 'card' }, h('h3', {}, `Já entraram (${known.length})`),
       h('table', {},
-        h('tr', {}, h('th', {}, 'Nome'), h('th', {}, 'Último mundo'), h('th', {}, 'Visto por último'), h('th', {}, 'Primeira vez')),
-        known.map((k) => h('tr', {}, h('td', {}, k.name), h('td', {}, k.world ?? '-'), h('td', { class: 'muted' }, k.lastSeen ? new Date(k.lastSeen).toLocaleString('pt-BR') : '-'), h('td', { class: 'muted' }, k.firstJoin ? new Date(k.firstJoin).toLocaleDateString('pt-BR') : '-'))),
+        h('tr', {}, h('th', {}, 'Nome'), h('th', {}, 'Último mundo'), h('th', {}, 'Moedas'), h('th', {}, 'Visto por último'), h('th', {}, 'Primeira vez')),
+        known.map((k) => h('tr', {}, h('td', {}, k.name), h('td', {}, k.world ?? '-'), h('td', {}, `${k.coins ?? 0} ⛃`), h('td', { class: 'muted' }, k.lastSeen ? new Date(k.lastSeen).toLocaleString('pt-BR') : '-'), h('td', { class: 'muted' }, k.firstJoin ? new Date(k.firstJoin).toLocaleDateString('pt-BR') : '-'))),
       ),
     ),
   );
@@ -398,7 +450,7 @@ function renderMinigames() {
     h('div', { class: 'card' },
       h('h3', {}, 'Presets prontos'),
       h('p', { class: 'muted' }, 'Cada um cria um mundo com o mapa e as regras do jogo. Ligue um portal no lobby para ele (aba Mundos).'),
-      h('div', { class: 'row' }, quick('build_battle', uniqueId('build'), 'Build Battle'), quick('oneblock', uniqueId('oneblock'), 'OneBlock'), quick('skyblock', uniqueId('skyblock'), 'Skyblock'), quick('plots', uniqueId('survival'), 'Sobrevivência com plots'), quick('lobby', uniqueId('lobby'), 'Lobby com portais')),
+      h('div', { class: 'row' }, quick('build_battle', uniqueId('build'), 'Build Battle'), quick('oneblock', uniqueId('oneblock'), 'OneBlock'), quick('skyblock', uniqueId('skyblock'), 'Skyblock'), quick('plots', uniqueId('survival'), 'Sobrevivência com plots'), quick('lobby', uniqueId('lobby'), 'Lobby grande'), quick('city', uniqueId('cidade'), 'Cidade')),
     ),
     games.length ? null : h('p', { class: 'muted' }, 'Nenhum mundo com minigame ainda.'),
     h('div', { class: 'grid2' }, games.map((w) => gameCard(w, keepOpen))),
@@ -434,6 +486,9 @@ function gameCard(w, keepOpen) {
     info.push(isl.length
       ? h('table', {}, h('tr', {}, h('th', {}, 'Jogador'), h('th', {}, 'Nível'), h('th', {}, 'Blocos')), isl.slice(0, 10).map((i) => h('tr', {}, h('td', {}, i.name), h('td', {}, i.level), h('td', {}, i.blocks))))
       : h('p', { class: 'muted' }, 'Ninguém jogou ainda.'));
+  }
+  if (w.minigame === 'lobby') {
+    info.push(h('p', { class: 'muted' }, `${g.zones ?? 0} lojinhas/quiosques · parkour ${g.parkour ? 'sim' : 'não'} · ${g.running ?? 0} no parkour agora`));
   }
   if (w.minigame === 'plots') {
     const cl = g.claims ?? [];
@@ -580,7 +635,76 @@ function renderSettings() {
     ),
     h('p', {}, 'Estado: ', mc.enabled ? (mc.running ? h('span', { class: 'tag on' }, `ouvindo na porta ${mc.port}`) : h('span', { class: 'tag warn' }, mc.error ?? 'não iniciou')) : h('span', { class: 'tag' }, 'desligado'), mc.version ? ` · Minecraft ${mc.version}` : ''),
   );
-  $('#tab-settings').replaceChildren(h('h2', {}, 'Configurações'), card, hudCard(s), mcCard);
+  $('#tab-settings').replaceChildren(h('h2', {}, 'Configurações'), card, configCard(), databaseCard(), hudCard(s), mcCard);
+}
+
+/** Exportar a configuração num .zip e restaurar a partir dele. */
+function configCard() {
+  const worlds = h('input', { type: 'checkbox' });
+  const accounts = h('input', { type: 'checkbox', checked: true });
+  const file = h('input', { type: 'file', accept: '.zip,application/zip' });
+  const status = h('span', { class: 'muted' });
+  const restore = h('button', { class: 'primary' }, 'Restaurar');
+  restore.addEventListener('click', async () => {
+    const f = file.files[0];
+    if (!f) return toast('Escolha o .zip exportado.', true);
+    if (!confirm('Restaurar este pacote? O que vier nele substitui a configuração atual (e os mundos/contas, se vierem).')) return;
+    restore.disabled = true;
+    status.textContent = `Enviando ${fmtBytes(f.size)}...`;
+    try {
+      const r = await api('/config/import', { method: 'POST', raw: f });
+      const parts = [r.settings ? 'configurações' : null, r.lists ? `${r.lists} lista(s)` : null,
+        r.worlds.length ? `mundos atualizados: ${r.worlds.join(', ')}` : null, r.created.length ? `mundos criados: ${r.created.join(', ')}` : null,
+        r.accounts ? 'banco de contas' : null, r.players ? `${r.players} jogador(es)` : null].filter(Boolean);
+      toast(`Restaurado (${parts.join(' · ')})${r.configFile ? '. O config.json vale no próximo reinício.' : ''}`);
+      await refresh();
+    } catch (e) {
+      toast(e.message, true);
+    }
+    restore.disabled = false;
+    status.textContent = '';
+  });
+  const download = () => {
+    const q = new URLSearchParams({ worlds: worlds.checked ? '1' : '0', accounts: accounts.checked ? '1' : '0' });
+    const a = h('a', { href: `/api/admin/config/export?${q}`, download: '' });
+    document.body.append(a);
+    a.click();
+    a.remove();
+  };
+  return h('div', { class: 'card' },
+    h('h3', {}, 'Exportar e restaurar a configuração'),
+    h('p', { class: 'muted' }, 'Um .zip com tudo o que foi configurado: nome, MOTD, senha, placar, mundo de entrada, ops, bans, whitelist e as configurações de cada mundo (spawn, proteção, portais, minigames, lojinhas, parkour). Antes de uma atualização ou para montar o servidor em outro lugar, exporte; depois, restaure aqui.'),
+    h('div', { class: 'row' },
+      h('label', { class: 'check' }, accounts, 'Incluir contas, moedas e jogadores'),
+      h('label', { class: 'check' }, worlds, 'Incluir os blocos dos mundos (arquivo maior)'),
+      h('button', { class: 'primary', onclick: download }, 'Baixar .zip'),
+    ),
+    h('div', { class: 'form', style: 'margin-top:12px' },
+      h('label', {}, 'Restaurar de um .zip exportado', file),
+      restore,
+      status,
+    ),
+  );
+}
+
+/** Banco de dados (SQLite) das contas. */
+function databaseCard() {
+  const db = state.db;
+  const box = h('div', { class: 'card' }, h('h3', {}, 'Banco de dados das contas'));
+  if (!db) {
+    api('/accounts').then((r) => {
+      state.db = r.status;
+      if (tab === 'settings') renderSettings();
+    }).catch(() => {});
+    box.append(h('p', { class: 'muted' }, 'Carregando...'));
+    return box;
+  }
+  box.append(
+    h('p', {}, db.connected ? h('span', { class: 'tag on' }, 'conectado') : h('span', { class: 'tag warn' }, 'desligado'), ` ${db.engine} ${db.version ?? ''}`, db.error ? ` · erro: ${db.error}` : ''),
+    h('p', { class: 'muted' }, `${db.accounts} jogador(es) no banco, ${db.withPassword} com conta (senha) · ${fmtBytes(db.size)} · ${db.file}`),
+    h('p', { class: 'muted' }, 'O banco é um arquivo SQLite no mesmo disco dos mundos (sem servidor de banco para instalar). Guarda usuário, senha (só o hash), moedas, itens da loja e estatísticas. Entra nos backups e na exportação de configuração.'),
+  );
+  return box;
 }
 
 // Cores do placar: as mesmas que o jogo desenha (&b, &d...)

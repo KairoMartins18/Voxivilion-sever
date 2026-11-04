@@ -2,6 +2,10 @@
 // lotes um a um e dão nota de 1 a 5 no chat. Vence a maior média.
 //
 // Estados: waiting -> countdown -> building -> voting -> results -> (limpa os lotes) -> waiting
+//
+// Os lotes do preset são câmaras de vidro fechadas (como no Hypixel). Durante a construção, a
+// tecla do menu (N) mostra as "Opções da câmara": trocar o piso inteiro ou limpar tudo. Na
+// votação, todos são levados para dentro da câmara da vez.
 
 import { Minigame } from './base.js';
 
@@ -26,10 +30,21 @@ const DEFAULTS = {
   floorBlock: 'grass',
 };
 
+/** Pisos que o jogador escolhe no menu da câmara: [bloco, nome, ícone, cor]. */
+export const FLOORS = [
+  ['grass', 'Grama', '▦', '#55cc55'], ['moss_block', 'Musgo', '▦', '#66aa44'], ['podzol', 'Podzol', '▦', '#8a5a2b'],
+  ['sand', 'Areia', '▦', '#e8d9a0'], ['red_sand', 'Areia vermelha', '▦', '#cc7744'], ['snow', 'Neve', '▦', '#ffffff'],
+  ['packed_ice', 'Gelo', '▦', '#99ccff'], ['oak_planks', 'Madeira', '▦', '#b8945f'], ['dark_oak_planks', 'Madeira escura', '▦', '#5a3d22'],
+  ['stone_bricks', 'Tijolos de pedra', '▦', '#999999'], ['quartz_block', 'Quartzo', '▦', '#f2efe8'], ['white_concrete', 'Concreto branco', '▦', '#ffffff'],
+  ['black_concrete', 'Concreto preto', '▦', '#333333'], ['blue_concrete', 'Concreto azul', '▦', '#3355cc'], ['pink_concrete', 'Concreto rosa', '▦', '#ff88bb'],
+  ['lime_concrete', 'Concreto verde-limão', '▦', '#88dd33'], ['terracotta', 'Terracota', '▦', '#b06a4b'], ['purpur', 'Púrpura', '▦', '#aa77aa'],
+  ['clay', 'Argila', '▦', '#a4a8b8'], ['mud', 'Lama', '▦', '#4a3a33'], ['netherrack', 'Netherrack', '▦', '#883333'], ['end_stone', 'Pedra do Fim', '▦', '#ddddaa'],
+];
+
 const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
 export class BuildBattle extends Minigame {
-  static hidden = ['plots'];
+  static hidden = ['plots', 'chambers'];
 
   constructor(server, world) {
     super(server, world, DEFAULTS);
@@ -41,6 +56,7 @@ export class BuildBattle extends Minigame {
     this.voteIndex = -1;
     this.votes = new Map(); // índice do lote -> Map(eleitor -> nota)
     this.hudT = 0;
+    this.floorOf = new Map(); // lote -> piso escolhido no menu
     this.busy = false; // limpando lotes
     // um reinício no meio da partida deixa construções para trás
     this.busy = true;
@@ -64,10 +80,74 @@ export class BuildBattle extends Minigame {
     return [(b.x0 + b.x1 + 1) / 2, this.cfg.floorY + 1, (b.z0 + b.z1 + 1) / 2];
   }
 
-  /** De onde os visitantes olham o lote na votação: na beira, um pouco acima. */
+  /**
+   * De onde os visitantes olham o lote na votação: dentro da câmara, junto da parede da frente,
+   * a meia altura, olhando para o meio (sem câmara: na beira, por fora).
+   */
   _viewPoint(i) {
     const b = this._box(i);
+    if (this.cfg.chambers) return [(b.x0 + b.x1 + 1) / 2, this.cfg.floorY + Math.min(8, this.cfg.plotHeight - 2), b.z1 + 0.5];
     return [(b.x0 + b.x1 + 1) / 2, this.cfg.floorY + 6, b.z1 + 4];
+  }
+
+  // ---------------------------------------------------------------------------
+  // Menu da câmara (tecla N durante a construção)
+  // ---------------------------------------------------------------------------
+
+  /** Cartões que entram no topo do menu principal. */
+  menuItems(s) {
+    if (this.state !== 'building' || this.plotOf(s) < 0) return [];
+    return [{ id: 'game:chamber', name: 'Opções da câmara', icon: '✎', color: '#ff66ff', desc: 'Trocar o piso ou limpar a sua câmara', state: 'go', button: 'Abrir' }];
+  }
+
+  /** Menus próprios: game:chamber (opções) e game:floor (pisos). */
+  openMenu(s, id) {
+    if (this.state !== 'building' || this.plotOf(s) < 0) return { title: 'Build Battle', sub: 'As opções da câmara só valem durante a construção.', items: [], back: 'main' };
+    if (id === 'game:chamber') {
+      return {
+        title: 'Opções da câmara', sub: `Tema: ${this.theme} · ${fmt(Math.max(0, this.timer))} restantes`, back: 'main',
+        items: [
+          { id: 'game:floor', name: 'Piso', icon: '▦', color: '#55cc55', desc: 'Troca o chão inteiro da câmara', state: 'go', button: 'Escolher' },
+          { id: 'game:clear', name: 'Limpar a câmara', icon: '✖', color: '#ff5555', desc: 'Apaga tudo o que você construiu (o piso volta ao original)', state: 'go', button: 'Limpar' },
+        ],
+      };
+    }
+    if (id === 'game:floor') {
+      const cur = this.floorOf.get(this.plotOf(s)) ?? this.cfg.floorBlock;
+      return {
+        title: 'Piso da câmara', sub: 'Clique para trocar o chão inteiro', back: 'game:chamber',
+        items: FLOORS.map(([b, name, icon, color]) => ({ id: `game:floor:${b}`, name, icon, color, desc: b === cur ? 'Piso atual' : '', state: b === cur ? 'equipped' : 'owned', button: b === cur ? 'Atual' : 'Usar' })),
+      };
+    }
+    return null;
+  }
+
+  /** Clique num cartão "game:...". Devolve o menu para reabrir (ou null para fechar). */
+  async menuClick(s, id) {
+    const i = this.plotOf(s);
+    if (this.state !== 'building' || i < 0) return null;
+    const b = this._box(i);
+    if (id.startsWith('game:floor:')) {
+      const block = id.slice(11);
+      if (!FLOORS.some((f) => f[0] === block)) return 'game:floor';
+      const out = [];
+      for (let x = b.x0; x <= b.x1; x++) for (let z = b.z0; z <= b.z1; z++) out.push([x, b.y0, z, block]);
+      this.floorOf.set(i, block);
+      await this.setBlocks(out);
+      return 'game:floor';
+    }
+    if (id === 'game:clear') {
+      const changes = [];
+      for (const [x, y, z, name] of await this.world.modsInBox(b.x0, b.y0, b.z0, b.x1, b.y1, b.z1)) {
+        const want = y === b.y0 ? this.cfg.floorBlock : 'air';
+        if (name !== want) changes.push([x, y, z, want]);
+      }
+      this.floorOf.delete(i);
+      await this.setBlocks(changes);
+      s.title('Câmara limpa', '', 2);
+      return null;
+    }
+    return null;
   }
 
   plotOf(s) {
@@ -189,7 +269,7 @@ export class BuildBattle extends Minigame {
     builders.forEach((s, i) => {
       this.assign.set(s.name.toLowerCase(), i);
       s.teleport(this._plotCenter(i));
-      s.title(this.theme, `Você tem ${fmt(this.cfg.buildSeconds)} para construir`, 4);
+      s.title(this.theme, `Você tem ${fmt(this.cfg.buildSeconds)} · tecla N: opções da câmara`, 4);
     });
     for (const s of this.players.slice(this.plots.length)) s.system('Lotes esgotados: você assiste esta rodada.');
     this.say(`Tema: ${this.theme}! Construam no seu lote.`);
@@ -231,6 +311,19 @@ export class BuildBattle extends Minigame {
       for (const s of this.players) s.teleport(this._viewPoint(scores[0].plot));
     }
     this.server.log.info(`Build Battle "${this.world.id}": venceu ${scores[0]?.name ?? '-'}`);
+    // moedas: 1º 150, 2º 75, 3º 40, quem construiu 20
+    const eco = this.server.economy;
+    const prize = [150, 75, 40];
+    scores.forEach((r, i) => {
+      const s = this.server.byName.get(String(r.name).toLowerCase());
+      if (!s || s.world !== this.world) return;
+      eco.add(s, prize[i] ?? 20, i < 3 ? `${i + 1}º lugar no Build Battle` : 'Build Battle');
+      if (i === 0 && r.n > 0) {
+        const st = eco.profile(s.record).stats;
+        st.wins = (st.wins ?? 0) + 1;
+        eco.unlock(s, 'build_win');
+      }
+    });
     this._go('results', this.cfg.resultsSeconds);
   }
 
@@ -241,6 +334,7 @@ export class BuildBattle extends Minigame {
       for (const s of this.players) if (spawn) s.teleport(spawn);
       await this._clean();
       this.assign.clear();
+      this.floorOf.clear();
       this.order = [];
       this.theme = '';
       this._go('waiting', 0);

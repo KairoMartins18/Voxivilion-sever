@@ -9,14 +9,23 @@ Servidor multiplayer dedicado do Voxelion, em Node.js. Os jogadores se conectam 
 - **Vários mundos** (`worlds/<id>/`), com lobby, portais entre eles e `/world <id>`.
 - **Painel de administração** web em `/admin`: jogadores, mundos (criar por preset, enviar e
   baixar `.zip`, spawn, portais, proteção), minigames, moderação, console ao vivo e configurações.
-- **Minigames prontos:** Build Battle, OneBlock, Skyblock e um mundo de sobrevivência com plots.
+- **Lobby grande** com o logo do Voxelion em blocos, lojinhas, quiosques, jardins, parkour e portais.
+- **Contas** com senha num banco **SQLite** embutido (`data/voxelion.db`): usuário, moedas e perfil
+  guardados; com a senha, o jogador entra de qualquer computador.
+- **Exportar/restaurar a configuração** num `.zip` (com mundos e contas, se quiser), para remontar o
+  servidor depois de uma atualização sem configurar tudo de novo.
+- **Moedas, loja e perfil:** emblemas, títulos, cores, mensagem de entrada, skins e patentes, comprados
+  com moedas ganhas jogando. Menu do servidor na tecla **N**.
+- **Mundos prontos:** Cidade, Build Battle, OneBlock, Skyblock e sobrevivência com plots no mundo normal.
 - **Placar lateral com o logo do Voxelion** para cada jogador (editável no painel, com cores e variáveis).
 - Ops, bans (por nome e por IP), whitelist, senha opcional, autosave, limites contra flood e
   `GET /status` para listas de servidores.
 
-O protocolo está em [PROTOCOL.md](PROTOCOL.md). No jogo: menu inicial → **Multiplayer**. Digite
-o endereço (`meuservidor.fly.dev` vira `wss://`; `192.168.0.10` ou `localhost` vira `ws://...:7777`),
-o seu nome e a senha, se houver.
+O protocolo está em [PROTOCOL.md](PROTOCOL.md). No jogo: menu inicial → **Multiplayer** abre a
+**lista de servidores** (como a do Minecraft): cada servidor salvo mostra nome, MOTD, jogadores
+online, ping e se a versão bate. *Adicionar servidor* guarda nome, endereço e senha; *Conexão
+direta* entra sem salvar. Endereços: `meuservidor.fly.dev` vira `wss://`; `192.168.0.10` ou
+`localhost` vira `ws://...:7777`.
 
 ## Rodando localmente
 
@@ -46,9 +55,10 @@ mundo de entrada) é gravado em `data/settings.json` e vale sobre o `config.json
 
 ### Mundos e lobby
 
-- **Novo mundo:** escolha um preset: *Mundo normal*, *Superplano*, *Vazio* (só uma plataforma),
-  *Lobby* (praça protegida com 3 portais), *Build Battle*, *OneBlock*, *Skyblock* ou
-  *Sobrevivência com plots*.
+- **Novo mundo:** escolha um preset: *Mundo normal*, *Superplano*, *Cidade*, *Vazio* (só uma
+  plataforma), *Lobby grande*, *Lobby simples* (praça com 3 portais), *Build Battle*, *OneBlock*,
+  *Skyblock*, *Sobrevivência com plots* (mundo normal) ou *Plots no superplano*.
+- **Cidade:** a cidade do jogo (ruas, prédios, praças), gerada pela seed, em sobrevivência.
 - **Lobby personalizado:** construa no singleplayer, zipe a pasta do mundo e envie em *Mundos →
   Enviar mundo (.zip)* marcando **usar como lobby**. Ele vira o mundo de entrada e fica protegido
   (só ops constroem). Depois ajuste o spawn (ou use `/setworldspawn` lá dentro) e os portais.
@@ -60,10 +70,13 @@ mundo de entrada) é gravado em `data/settings.json` e vale sobre o `config.json
 
 ### Minigames
 
-- **Build Battle:** com 2 jogadores (configurável) começa uma contagem. Cada um ganha um lote e o
-  mesmo tema, sorteado da lista. Quando o tempo acaba, todos visitam os lotes e votam de 1 a 5 no
-  chat. Vence a maior média, e os lotes são limpos para a próxima rodada. No painel dá para mudar
-  tempos, temas e mínimo de jogadores, e começar na hora.
+- **Build Battle:** com 2 jogadores (configurável) começa uma contagem. Cada um ganha uma **câmara**
+  e o mesmo tema, sorteado da lista. As câmaras são salas de vidro de 21×21 (24 de altura) flutuando
+  no vazio, com moldura de quartzo e luzes, como no Hypixel; 12 por mundo. Durante a construção, a
+  tecla **N** mostra as *Opções da câmara*: trocar o piso inteiro (22 opções: grama, areia, neve,
+  madeira, quartzo, concretos...) ou limpar tudo. Quando o tempo acaba, todos são levados para
+  dentro de cada câmara e votam de 1 a 5 no chat. Vence a maior média, e as câmaras são limpas para
+  a próxima rodada. No painel dá para mudar tempos, temas e mínimo de jogadores, e começar na hora.
 - **OneBlock:** cada jogador ganha uma ilha de um bloco só, que volta sempre que é quebrado, sorteado
   de 8 fases (Planície → Floresta → Subsolo → Deserto → Cavernas → Oceano → Inferno → O Fim).
   O progresso fica salvo no mundo. `/ilha` volta para ela; cair no vazio também.
@@ -71,14 +84,76 @@ mundo de entrada) é gravado em `data/settings.json` e vale sobre o `config.json
   fonte de água e uma de lava presas na terra (para montar o gerador de pedregulho). O nível da ilha
   sobe a cada 50 blocos colocados (configurável). `/ilha` volta para ela e `/ilha reiniciar
   confirmar` apaga tudo e começa do zero.
-- **Sobrevivência com plots:** superplano em modo sobrevivência, dividido em terrenos de 32×32 com
-  ruas de 6 blocos. `/plot auto` dá o terreno livre mais perto do spawn (com uma árvore, porque o
-  superplano não tem madeira). Só o dono e quem ele liberar (`/plot add <jogador>`) constroem nele.
-  Ruas e terrenos livres são protegidos, e a borda fica vermelha quando o terreno tem dono. Cada
-  jogador pode ter 2 terrenos (configurável; ops sem limite). Outros comandos: `/plot pegar` (o
-  terreno onde você está), `/plot casa [n]`, `/plot info`, `/plot remove <jogador>`,
-  `/plot limpar confirmar` e `/plot largar confirmar`. Tamanho do terreno e da rua só valem na
-  criação do mundo.
+- **Sobrevivência com plots:** o mundo normal do jogo (árvores, vilas, cavernas, minérios) dividido
+  em terrenos de 64×64. `/plot auto` dá o terreno livre mais perto do spawn e leva você até o chão
+  dele; `/plot pegar` pega o terreno onde você está. Só o dono e quem ele liberar
+  (`/plot add <jogador>`) constroem no terreno. Fora dos terrenos é natureza livre: todos mineram e
+  cortam árvores. O spawn (24 blocos em volta) é protegido; o primeiro jogador a pisar no mundo
+  define onde ele fica. Como o servidor não conhece o relevo, as bordas são desenhadas pelo jogo:
+  paredes de luz que aparecem de perto (verde = seu, amarelo = liberado para você, vermelho = de
+  outro, branco = livre, ciano = spawn). Cada jogador pode ter 2 terrenos, +1 por patente da loja.
+  Outros comandos: `/plot casa [n]`, `/plot info`, `/plot remove <jogador>` e
+  `/plot largar confirmar`.
+- **Plots no superplano:** a versão anterior: terrenos de 32×32 com ruas e bordas de laje colocadas
+  pelo servidor, uma árvore em cada terreno novo e `/plot limpar confirmar` (que no mundo normal
+  não existe, porque o servidor não tem como restaurar o terreno natural).
+
+### Lobby grande, moedas e loja
+
+O preset *Lobby grande* monta uma praça de 96 blocos de diâmetro:
+- fonte no centro, jardins com árvores e flores, postes de luz e muro;
+- o logo **VOXELION** em blocos (ciano → roxo) flutuando atrás da fileira de portais (até 5,
+  ligados aos mundos que existiam ao criar);
+- **lojinhas** em volta: Emblemas, Títulos, Cor do nome, Cor do chat, Mensagem de entrada e Skins,
+  e a loja maior de **Patentes** atrás do spawn. Chegar no balcão abre a loja;
+- quiosques: **bônus diário** (verde), **meu perfil** (roxo) e **jogos e mundos** (azul);
+- **parkour** suspenso a oeste, com tempo, 2 checkpoints e recorde. Caiu: volta ao checkpoint. A
+  primeira vez dá 200 moedas e o título *Mestre do Parkour*. `/parkour` leva à largada.
+
+**Moedas** (do servidor, não é dinheiro real): 200 ao entrar pela primeira vez, 2 por minuto online,
+bônus diário (`/diario`, 100 + 50 por patente), Build Battle (150/75/40 para o pódio, 20 para quem
+construiu), OneBlock (30 por fase), Skyblock (20 por nível) e parkour. `/pagar <jogador> <qtd>`
+passa moedas; no painel (*Jogadores → Moedas*) ou com `moedas_dar` a administração dá ou tira.
+
+**Loja e perfil:** a tecla **N** (configurável em Opções → Controles) abre o menu do servidor:
+Jogos e mundos, Loja, Meu perfil e Bônus diário. Também `/menu`, `/loja` e `/perfil [jogador]`.
+- *Emblemas* (★ ♥ ♦ ♛ ⚡...) e *títulos* (`[Construtor]`, `[Lenda Viva]`...) aparecem antes do nome
+  no chat e em cima da cabeça; alguns títulos só se ganham (parkour, vencer um Build Battle).
+- *Cor do nome*, *cor do chat* e *mensagem de entrada* ("Abram alas: Kairo está no servidor!").
+- *Skins*: os outros jogadores passam a ver você com a skin escolhida.
+- *Patentes*: Ferro → Ouro → Diamante → Lenda, em ordem. Aparecem como `[DIAMANTE]` antes do nome
+  e dão +1 terreno nos plots e +50 no bônus diário cada.
+- Clicar num item comprado equipa; clicar de novo tira. O perfil mostra tempo jogado, vitórias,
+  recorde do parkour e o que está equipado.
+
+### Contas e banco de dados
+
+O servidor guarda as contas num banco **SQLite** (`data/voxelion.db`), embutido no Node: não há
+servidor de banco para instalar ou configurar. Ele fica no mesmo volume dos mundos (`/srv/data` na
+nuvem), entra nos backups automáticos e na exportação de configuração.
+
+- Todo jogador ganha uma linha no banco ao entrar, com as moedas, os itens da loja e as estatísticas.
+- **`/conta criar <senha> <senha>`** cria a senha da conta. Depois disso, em outro computador, o
+  jogador digita a senha no campo *Senha da conta* da lista de servidores. Sem a senha, o nome
+  continua preso ao computador onde entrou pela primeira vez (token).
+- `/conta senha <atual> <nova>` troca a senha; `/conta` mostra o estado.
+- As senhas são guardadas só como hash (scrypt) e nunca aparecem no log nem no chat.
+- Painel: *Jogadores → Contas* lista e procura as contas; **Liberar nome** tira senha e token (para
+  quem esqueceu a senha). *Configurações → Banco de dados* mostra o estado e o tamanho. Pelo console:
+  `conta_resetar <jogador>`.
+
+### Exportar e restaurar a configuração
+
+*Configurações → Exportar e restaurar a configuração* baixa um `.zip` com:
+- o que o painel configura (nome, MOTD, senha, vagas, placar, mundo de entrada), o `config.json`;
+- ops, bans, bans por IP e whitelist;
+- a configuração de cada mundo (nome, seed, tipo, spawn, proteção, portais e as opções dos
+  minigames: lojinhas e parkour do lobby, câmaras, ilhas, terrenos);
+- opcionalmente, as **contas, moedas e jogadores** e os **blocos dos mundos**.
+
+Para restaurar (depois de uma atualização, ou num servidor novo), envie o `.zip` no mesmo cartão. O
+que vier nele substitui o atual na hora: mundos que existem recebem a configuração (e os blocos, se
+vieram), mundos que não existem são criados. Só o `config.json` espera o próximo reinício.
 
 ### Placar dos jogadores
 
@@ -108,11 +183,24 @@ As três rodam o [Dockerfile](Dockerfile) e dão `wss://` (TLS) de graça. Regra
 |---|---|
 | **Railway** | New Project → Deploy from GitHub repo (este repositório). [railway.json](railway.json) já aponta o Dockerfile e fixa 1 réplica. Em *Settings → Volumes*, crie um volume em `/srv`. Em *Networking*, gere um domínio. |
 | **Fly.io** | Ajuste `app` em [fly.toml](fly.toml) e siga os comandos no topo dele (`fly volumes create`, `fly deploy`). A máquina fica sempre ligada. |
-| **Render** | New → Blueprint com [render.yaml](render.yaml). Disco persistente só no plano pago; o grátis dorme e perde o mundo. |
+| **Render** | New → Blueprint com [render.yaml](render.yaml). Ele já cria o disco em `/srv` e liga as proteções abaixo. Disco persistente só no plano pago; o grátis dorme e perde o mundo. |
 
 No jogo, conecte em `wss://<seu-domínio>` (sem porta).
 
-Variáveis de ambiente aceitas: `ADMIN_PASSWORD`, `DEFAULT_WORLD`, `PORT`, `SERVER_NAME`, `MOTD`, `MAX_PLAYERS`, `VOXELION_PASSWORD`,
+### Deploy sem perder os mundos
+
+- **`REQUIRE_VOLUME=true`** (já no `render.yaml`): se a pasta dos mundos não estiver num volume
+  persistente, o servidor se recusa a subir. O deploy falha e a versão anterior continua no ar, em
+  vez de rodar num disco que o próximo deploy apaga. Sem essa variável, ele só avisa no log e no painel.
+- **Backup a cada deploy:** toda vez que o servidor sobe, cada mundo vira um `.zip` em
+  `/srv/backups` antes de o código novo mexer nele; mais um a cada 6 horas. Ficam os 4 últimos de
+  cada mundo (`BACKUP_HOURS`, `BACKUP_KEEP` ou `backups` no `config.json`). No painel: *Visão geral →
+  Armazenamento e backups*, com "Fazer backup agora" e download.
+- **Desligamento limpo:** no `SIGTERM` do deploy o servidor salva mundos e jogadores. Os arquivos
+  são gravados em `.tmp` e renomeados, então um corte no meio nunca deixa um arquivo pela metade.
+- **Para restaurar** um backup: *Mundos → Enviar mundo (.zip)* com o mesmo id e "substituir".
+
+Variáveis de ambiente aceitas: `REQUIRE_VOLUME`, `BACKUP_HOURS`, `BACKUP_KEEP`, `ADMIN_PASSWORD`, `DEFAULT_WORLD`, `PORT`, `SERVER_NAME`, `MOTD`, `MAX_PLAYERS`, `VOXELION_PASSWORD`,
 `WHITELIST`, `TRUST_PROXY`, `GAME_VERSION`, `VIEW_DISTANCE`, `WORLD_NAME`, `WORLD_SEED`,
 `WORLD_MODE`, `WORLD_TYPE` (essas quatro só valem na criação do mundo) e `OPS` (lista separada por vírgulas).
 
@@ -191,7 +279,11 @@ No console (sem `/`) ou no chat (com `/`, só ops, exceto os públicos):
 |---|---|
 | `help`, `list`, `msg <jogador> <texto>` | públicos |
 | `world [list \| <id>]`, `lobby` | públicos: lista os mundos, vai para um, volta à entrada |
-| `ilha [reiniciar]` (OneBlock, Skyblock), `nota <1-5>` (Build Battle), `plot ...` (plots) | públicos, dentro do minigame |
+| `ilha [reiniciar]` (OneBlock, Skyblock), `nota <1-5>` (Build Battle), `plot ...` (plots), `parkour` (lobby) | públicos, dentro do minigame |
+| `menu`, `loja`, `perfil [jogador]`, `moedas`, `diario`, `pagar <jogador> <qtd>` | públicos: menu do servidor e moedas |
+| `conta`, `conta criar <senha> <senha>`, `conta senha <atual> <nova>` | públicos: conta com senha |
+| `conta_resetar <jogador>` | tira a senha e o token de um nome |
+| `moedas_dar <jogador> <qtd>` | dá (ou tira, com número negativo) moedas |
 | `say <texto>` | aviso para todos |
 | `kick <jogador> [motivo]` | |
 | `ban <jogador> [motivo]`, `ban-ip <jogador\|ip> [motivo]`, `unban <jogador\|ip>` | |

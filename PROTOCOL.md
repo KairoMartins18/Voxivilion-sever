@@ -20,8 +20,11 @@ Conexão: `ws://host:7777/` (ou `wss://` atrás de um proxy com TLS). No Godot, 
 Cliente → servidor (primeira mensagem, até 10 s após conectar):
 
 ```json
-{ "t": "hello", "proto": 1, "version": "1.1.0", "name": "Kairo", "token": "...", "password": "..." }
+{ "t": "hello", "proto": 1, "version": "1.1.0", "name": "Kairo", "token": "...", "password": "...", "account": "..." }
 ```
+
+- `account`: senha da conta (quem criou com `/conta criar`). Com ela o login vale mesmo sem o token
+  deste computador, e o `welcome` traz um token novo. Um nome com conta não entra sem token nem senha.
 
 - `version` = `Game.game_version()`. Com `strictVersion`, maior.menor tem de ser igual à do servidor.
 - `token`: omitido no primeiro login no servidor. Não há contas: o primeiro login **reserva o nome**
@@ -69,6 +72,8 @@ Se o login falhar, chega `{ "t": "kick", "reason": "..." }` e a conexão fecha.
 | `chat` | `m: "texto"` | começando com `/` vira comando |
 | `data` | `d: { ... }` (até 64 KB) | estado só do cliente para o servidor guardar. O jogo manda `inventory`/`armor` como `[["nome_do_item", qtd, dano] \| null, ...]` (por nome, nunca por id), `health`, `hunger`, `spawn: [x,y,z]` |
 | `ping` | `n: any` | responde `pong` com o mesmo `n` (para medir latência) |
+| `menu_open` | `id` | pede um menu: `main`, `games`, `shop`, `cat:<categoria>`, `profile`, `profile:<nome>` |
+| `menu_click` | `menu, item` | clicou no cartão `item` do menu `menu`; o servidor responde com o menu atualizado |
 
 ## Servidor → cliente
 
@@ -83,12 +88,16 @@ Se o login falhar, chega `{ "t": "kick", "reason": "..." }` e a conexão fecha.
 | `moves` | `l: [id,x,y,z,yaw,pitch,f, ...]` (grupos de 7) | posições dos jogadores próximos, a cada tick |
 | `join` | `id, name, p, r, f` | alguém entrou |
 | `leave` | `id` | alguém saiu |
-| `teleport` | `p: [x,y,z]`, `r?` | o servidor moveu você (comando `/tp` ou correção de velocidade) |
-| `chat` | `m`, `from?`, `id?`, `sys?`, `private?` | `sys: true` = mensagem do sistema |
+| `teleport` | `p: [x,y,z]`, `r?`, `ground?` | o servidor moveu você (comando `/tp` ou correção de velocidade). `ground: true`: o servidor não sabe a altura do terreno; ponha o jogador no chão da coluna x, z quando o chunk carregar (a primeira posição perto dela é aceita com qualquer altura) |
+| `chat` | `m`, `from?`, `id?`, `sys?`, `private?`, `fmt?`, `mc?` | `sys: true` = mensagem do sistema. `fmt`: o nome com patente/emblema/título/cor em códigos `&x`; `mc`: cor da mensagem (`#rrggbb`) |
 | `time` | `v: 0..1` | hora do dia (a cada 10 s e após `/time`). Igual a `time_of_day` do jogo |
 | `op` | `v: bool` | ganhou/perdeu permissão de admin |
 | `world` | os mesmos campos do `welcome` (sem `token`) | o servidor levou você para outro mundo (portal, `/world`, painel, minigame). Recarregue a cena com esses dados e responda `ready` com o `epoch` |
-| `spawn` | `p: [x,y,z]` | o spawn do mundo mudou (`/setworldspawn`) |
+| `spawn` | `p: [x,y,z]` | o spawn do mundo mudou (`/setworldspawn`, ou o primeiro jogador num mundo de plots sem spawn) |
+| `menu` | `id, title, sub, back, coins, items: [{id, name, icon, color, desc, price, state, button}]` ou `close: true` | menu do servidor (loja, perfil, jogos). `state`: `buy`, `owned`, `equipped`, `locked`, `go` (abre outro menu) ou `info` (sem botão). `back`: o menu do botão Voltar |
+| `menu_msg` | `m` | aviso dentro do menu aberto (ex.: "Faltam 50 moedas.") |
+| `look` | `id, nt: {text, color}, skin` | a aparência de um jogador mudou (emblema/título/cor no nome, skin embutida `builtin:...`). `join` e `players` também trazem `nt` e `skin` |
+| `borders` | `l: [[x0, z0, x1, z1, "#cor"], ...]` | retângulos (x1/z1 exclusivos) para desenhar como paredes de luz: bordas dos terrenos no mundo normal. Lista vazia apaga |
 | `hud` | `title, lines: [texto], footer?, logo?` ou `clear: true` | placar na lateral (o geral do servidor ou o do minigame). `logo: true` = desenhe o logo do Voxelion no alto. Os textos podem ter cores `&0`–`&9`, `&a`–`&f` (`&r` volta ao normal), no estilo dos códigos de cor clássicos |
 | `title` | `text, sub, time, logo?` | título grande no meio da tela por `time` segundos (`logo: true` = logo em cima; o servidor manda um ao entrar) |
 | `error` | `m, ref` | mensagem inválida (`ref` = tipo que causou). Erros demais derrubam a conexão |

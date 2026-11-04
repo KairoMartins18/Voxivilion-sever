@@ -1,6 +1,11 @@
-// Mundo de sobrevivência com plots: terreno plano gerado pelo jogo, dividido numa grade de terrenos
-// separados por ruas. Cada jogador pega os seus (/plot pegar ou /plot auto) e só ele (e quem ele
-// adicionar) constrói lá. Ruas e terrenos livres são protegidos.
+// Mundo de sobrevivência com plots. Cada jogador pega os seus terrenos (/plot pegar ou /plot auto)
+// e só ele (e quem ele adicionar) constrói lá. Dois jeitos:
+//  - terrain: true (preset atual): o mundo normal do jogo, com árvores, vilas, cavernas e minérios.
+//    O terreno livre é natureza: qualquer um minera e corta árvores. O servidor não conhece o
+//    relevo, então as bordas dos terrenos são desenhadas pelo cliente (mensagem "borders") e o
+//    teleporte vai "até o chão" da coluna;
+//  - terrain: false (mundos antigos): superplano com ruas e bordas de laje colocadas pelo servidor;
+//    ruas e terrenos livres são protegidos.
 //
 // Grade: célula = plotSize + road. Na célula (px, pz), o terreno ocupa os primeiros plotSize
 // blocos em x e z; o resto é rua. O chão do superplano é a grama em y = surfaceY (54 no jogo).
@@ -8,6 +13,8 @@
 import { Minigame } from './base.js';
 
 const DEFAULTS = {
+  terrain: false, // true: mundo normal (o preset liga); false: superplano com ruas
+  spawnProtection: 24, // blocos em volta do spawn que só ops editam (mundo normal)
   plotSize: 32,
   road: 6,
   surfaceY: 54, // topo do superplano do jogo (SEA + 4)
@@ -25,7 +32,7 @@ const mod = (a, n) => ((a % n) + n) % n;
 const key = (px, pz) => `${px},${pz}`;
 
 export class Plots extends Minigame {
-  static hidden = ['claims', 'built', 'plotSize', 'road', 'surfaceY'];
+  static hidden = ['claims', 'built', 'plotSize', 'road', 'surfaceY', 'terrain'];
 
   constructor(server, world) {
     super(server, world, DEFAULTS);
@@ -33,7 +40,64 @@ export class Plots extends Minigame {
     this.builtSet = new Set(this.cfg.built);
     this.hudT = 0;
     this.where = new Map(); // jogador -> chave do terreno onde estava (avisa ao entrar num)
-    this.ready = this._prebuild().catch((e) => server.log.error(`Plots ${world.id}: ${e.stack ?? e}`));
+    this.ready = this.cfg.terrain ? Promise.resolve() : this._prebuild().catch((e) => server.log.error(`Plots ${world.id}: ${e.stack ?? e}`));
+  }
+
+  get spawnXZ() {
+    const sp = this.world.spawnPoint() ?? [0, 0, 0];
+    return [Math.floor(sp[0]), Math.floor(sp[2])];
+  }
+
+  /** Coluna na área protegida do spawn (mundo normal). */
+  inSpawn(x, z) {
+    if (!this.cfg.terrain) return false;
+    const [sx, sz] = this.spawnXZ;
+    return Math.max(Math.abs(Math.floor(x) - sx), Math.abs(Math.floor(z) - sz)) <= this.cfg.spawnProtection;
+  }
+
+  /** O terreno encosta na área do spawn? (não dá para pegar) */
+  touchesSpawn(px, pz) {
+    if (!this.cfg.terrain) return false;
+    const { x0, z0, x1, z1 } = this.bounds(px, pz);
+    const [sx, sz] = this.spawnXZ;
+    const r = this.cfg.spawnProtection;
+    return x1 >= sx - r && x0 <= sx + r && z1 >= sz - r && z0 <= sz + r;
+  }
+
+  /** Bordas dos terrenos em volta do jogador, para o cliente desenhar (mundo normal). */
+  sendBorders(s) {
+    if (!this.cfg.terrain || !s.pos) return;
+    const c = this.cell;
+    const cx = Math.floor(s.pos[0] / c);
+    const cz = Math.floor(s.pos[2] / c);
+    const me = s.name.toLowerCase();
+    const here = this.plotAt(s.pos[0], s.pos[2]);
+    const l = [];
+    for (let px = cx - 2; px <= cx + 2; px++) {
+      for (let pz = cz - 2; pz <= cz + 2; pz++) {
+        const cl = this.claim(px, pz);
+        const isHere = here && here[0] === px && here[1] === pz && !this.touchesSpawn(px, pz);
+        if (!cl && !isHere) continue;
+        const { x0, z0, x1, z1 } = this.bounds(px, pz);
+        const color = !cl ? '#ffffff' : cl.owner === me ? '#55ff55' : (cl.members ?? []).includes(me) ? '#ffff55' : '#ff5555';
+        l.push([x0, z0, x1 + 1, z1 + 1, color]);
+      }
+    }
+    const [sx, sz] = this.spawnXZ;
+    const r = this.cfg.spawnProtection;
+    if (Math.max(Math.abs(s.pos[0] - sx), Math.abs(s.pos[2] - sz)) < r + 48) l.push([sx - r, sz - r, sx + r + 1, sz + r + 1, '#66eeff']);
+    const out = JSON.stringify(l);
+    if (out === s.bordersSent) return;
+    s.bordersSent = out;
+    s.send({ t: 'borders', l });
+  }
+
+  /** Alguém pegou/largou um terreno: atualiza as bordas de quem está no mundo. */
+  _bordersAll() {
+    for (const o of this.players) {
+      o.bordersSent = null;
+      this.sendBorders(o);
+    }
   }
 
   get cell() {
@@ -62,6 +126,11 @@ export class Plots extends Minigame {
   claimsOf(name) {
     const k = name.toLowerCase();
     return Object.entries(this.cfg.claims).filter(([, c]) => c.owner === k).map(([pk]) => pk.split(',').map(Number));
+  }
+
+  /** Terrenos que o jogador pode ter: o do mundo + 1 por patente comprada na loja. */
+  maxFor(s) {
+    return this.cfg.maxPlots + (this.server.economy?.rankLevel(s.record) ?? 0);
   }
 
   canBuildIn(s, c) {
@@ -162,9 +231,17 @@ export class Plots extends Minigame {
 
   async doClaim(s, px, pz) {
     if (this.claim(px, pz)) throw new Error('Este terreno já tem dono.');
+    if (this.touchesSpawn(px, pz)) throw new Error('Este terreno encosta no spawn, que é protegido. Use /plot auto.');
     const mine = this.claimsOf(s.name).length;
-    if (!s.isOp && mine >= this.cfg.maxPlots) throw new Error(`Você já tem ${mine} terreno(s), o máximo é ${this.cfg.maxPlots}.`);
+    if (!s.isOp && mine >= this.maxFor(s)) throw new Error(`Você já tem ${mine} terreno(s), o máximo é ${this.maxFor(s)}. As patentes da loja dão mais.`);
     this.cfg.claims[key(px, pz)] = { owner: s.name.toLowerCase(), name: s.name, members: [], at: new Date().toISOString() };
+    if (this.cfg.terrain) {
+      await this.world.save();
+      this._bordersAll();
+      s.title('Terreno seu!', `Terreno ${px}, ${pz} (${this.cfg.plotSize} x ${this.cfg.plotSize})`, 3);
+      s.system('Só você constrói aqui (a borda verde mostra o limite). /plot add <jogador> libera para um amigo; /plot casa volta para cá.');
+      return;
+    }
     await this._roadsAround(px, pz);
     await this._paintBorder(px, pz);
     if (this.cfg.starterTree) {
@@ -188,6 +265,10 @@ export class Plots extends Minigame {
   /** Leva para a rua na frente do terreno (no meio do lado norte). */
   tpTo(s, [px, pz]) {
     const { x0, z0 } = this.bounds(px, pz);
+    if (this.cfg.terrain) {
+      // o cliente põe no chão; 200 é só um palpite até ele responder
+      return s.teleport([x0 + this.cfg.plotSize / 2 + 0.5, 200, z0 + this.cfg.plotSize / 2 + 0.5], null, { ground: true });
+    }
     s.teleport([x0 + this.cfg.plotSize / 2, this.cfg.surfaceY + 1, z0 - 2.5]);
   }
 
@@ -197,7 +278,7 @@ export class Plots extends Minigame {
       for (let px = -r; px <= r; px++) {
         for (let pz = -r; pz <= r; pz++) {
           if (Math.max(Math.abs(px), Math.abs(pz)) !== r) continue;
-          if (!this.claim(px, pz)) return [px, pz];
+          if (!this.claim(px, pz) && !this.touchesSpawn(px, pz)) return [px, pz];
         }
       }
     }
@@ -218,6 +299,7 @@ export class Plots extends Minigame {
       case 'pegar':
       case 'claim':
         if (!here) throw new Error('Fique dentro de um terreno (fora da rua) para pegá-lo.');
+        if (this.claim(...here)) throw new Error(`Este terreno já é de ${this.claim(...here).name}.`);
         return this.doClaim(s, ...here);
       case 'auto': {
         const p = this.freePlot();
@@ -241,11 +323,13 @@ export class Plots extends Minigame {
         c.members = (c.members ?? []).filter((m) => m !== who);
         if (sub === 'add') c.members.push(who);
         await this.world.save();
+        this._bordersAll();
         return s.system(sub === 'add' ? `${who} pode construir neste terreno.` : `${who} não constrói mais aqui.`);
       }
       case 'limpar':
       case 'clear':
         if (!mineHere) throw new Error('Fique num terreno seu.');
+        if (this.cfg.terrain) throw new Error('Neste mundo o terreno é o natural do jogo: o servidor não tem como restaurá-lo. Desmonte o que quiser à mão.');
         if (String(args[0] ?? '').toLowerCase() !== 'confirmar') return s.system('Isso apaga tudo o que foi construído aqui. Para confirmar: /plot limpar confirmar');
         await this._clear(...here);
         await this.world.save();
@@ -254,10 +338,15 @@ export class Plots extends Minigame {
       case 'unclaim':
       case 'abandonar':
         if (!mineHere) throw new Error('Fique num terreno seu.');
-        if (String(args[0] ?? '').toLowerCase() !== 'confirmar') return s.system('Você perde o terreno e tudo o que tem nele. Para confirmar: /plot largar confirmar');
-        await this._clear(...here);
+        if (String(args[0] ?? '').toLowerCase() !== 'confirmar') {
+          return s.system(this.cfg.terrain
+            ? 'O terreno volta a ser livre e qualquer um poderá mexer no que você construiu. Para confirmar: /plot largar confirmar'
+            : 'Você perde o terreno e tudo o que tem nele. Para confirmar: /plot largar confirmar');
+        }
+        if (!this.cfg.terrain) await this._clear(...here);
         delete this.cfg.claims[key(...here)];
-        await this._paintBorder(...here);
+        if (this.cfg.terrain) this._bordersAll();
+        else await this._paintBorder(...here);
         await this.world.save();
         return s.system('Terreno devolvido.');
       default:
@@ -269,6 +358,13 @@ export class Plots extends Minigame {
 
   canEdit(s, x, y, z) {
     if (s.isOp) return undefined;
+    if (this.cfg.terrain) {
+      if (this.inSpawn(x, z)) return 'O spawn é protegido.';
+      const p = this.plotAt(x, z);
+      const c = p ? this.claim(...p) : null;
+      if (c && !this.canBuildIn(s, c)) return `Este terreno é de ${c.name}.`;
+      return undefined; // terreno livre = natureza
+    }
     const p = this.plotAt(x, z);
     if (!p) return 'A rua é protegida.';
     const c = this.claim(...p);
@@ -283,23 +379,35 @@ export class Plots extends Minigame {
       s.system('Bem-vindo! /plot auto pega um terreno livre para você. /plot para ver os comandos.');
     }
     this.where.delete(s.name.toLowerCase());
+    s.bordersSent = null;
+    this.sendBorders(s);
     this.drawHud(s);
   }
 
   onLeave(s) {
     this.where.delete(s.name.toLowerCase());
+    if (s.bordersSent && s.bordersSent !== '[]') s.send({ t: 'borders', l: [] });
+    s.bordersSent = null;
     s.hud(null);
   }
 
   onMove(s) {
+    // mundo normal sem spawn definido: o chão que o cliente do primeiro jogador achou vira o spawn
+    // (é em volta dele que fica a área protegida)
+    if (this.cfg.terrain && !this.world.spawnPoint() && s.firstPos) {
+      this.world.setSpawn([Math.floor(s.firstPos[0]) + 0.5, Math.ceil(s.firstPos[1]), Math.floor(s.firstPos[2]) + 0.5]);
+      this.world.save().catch(() => {});
+      this.server.broadcastWorld(this.world, { t: 'spawn', p: this.world.spawnPoint() });
+    }
     const p = this.plotAt(s.pos[0], s.pos[2]);
     const k = p ? key(...p) : '';
     const name = s.name.toLowerCase();
+    this.sendBorders(s);
     if (this.where.get(name) === k) return;
     this.where.set(name, k);
     if (p) {
       const c = this.claim(...p);
-      s.title('', c ? `Terreno de ${c.name}` : 'Terreno livre · /plot pegar', 1.5);
+      if (c || !this.cfg.terrain) s.title('', c ? `Terreno de ${c.name}` : 'Terreno livre · /plot pegar', 1.5);
     }
     this.drawHud(s);
   }
@@ -316,9 +424,10 @@ export class Plots extends Minigame {
     const c = p ? this.claim(...p) : null;
     const mine = this.claimsOf(s.name).length;
     const lines = ['&7Você está em'];
-    if (!p) lines.push('&fRua');
-    else lines.push(`&fTerreno ${p[0]}, ${p[1]}`, c ? `&7Dono: &d${c.name}` : '&aLivre &7(/plot pegar)');
-    lines.push('', `&7Seus terrenos: &e${mine}&7/${s.isOp ? '∞' : this.cfg.maxPlots}`, '', '&7/plot para ajuda');
+    if (s.pos && this.inSpawn(s.pos[0], s.pos[2])) lines.push('&bSpawn &7(protegido)');
+    else if (!p) lines.push('&fRua');
+    else lines.push(`&fTerreno ${p[0]}, ${p[1]}`, c ? `&7Dono: &d${c.name}` : this.cfg.terrain ? '&aLivre &7(natureza)' : '&aLivre &7(/plot pegar)');
+    lines.push('', `&7Seus terrenos: &e${mine}&7/${s.isOp ? '∞' : this.maxFor(s)}`, '', '&7/plot para ajuda');
     s.hud('&bPlots', lines);
   }
 

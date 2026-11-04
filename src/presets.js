@@ -3,6 +3,8 @@
 // colocado aqui pelo servidor (e é ele quem guarda). Os nomes de bloco são os do jogo
 // (test/fixtures/game-blocks.txt confere).
 
+import { LOBBY_BLOCKS, LOBBY_SPAWN, buildLobby } from './lobby_build.js';
+
 const FLOOR = 64;
 const SPAWN = [0.5, FLOOR + 1, 0.5];
 
@@ -53,6 +55,38 @@ async function portalFrame(w, cx, cz, axis, target, label) {
   };
 }
 
+/**
+ * Câmara do Build Battle: piso (x0..x0+size-1, z0..z0+size-1) em FLOOR, moldura de quartzo,
+ * paredes e teto de vidro, colunas nos cantos e luzes no alto. O jogador constrói só no miolo.
+ */
+async function buildChamber(w, x0, z0, size, height, floor) {
+  const x1 = x0 + size - 1;
+  const z1 = z0 + size - 1;
+  const top = FLOOR + height + 1;
+  await w.fill(x0 - 1, FLOOR - 1, z0 - 1, x1 + 1, FLOOR - 1, z1 + 1, 'stone');
+  await w.fill(x0 - 1, FLOOR, z0 - 1, x1 + 1, FLOOR, z1 + 1, 'quartz_block');
+  await w.fill(x0, FLOOR, z0, x1, FLOOR, z1, floor);
+  for (let y = FLOOR + 1; y < top; y++) {
+    const stripe = (y - FLOOR) % 6 === 0 ? 'light_blue_stained_glass' : 'glass';
+    for (let x = x0 - 1; x <= x1 + 1; x++) {
+      await w.setBlock(x, y, z0 - 1, stripe);
+      await w.setBlock(x, y, z1 + 1, stripe);
+    }
+    for (let z = z0; z <= z1; z++) {
+      await w.setBlock(x0 - 1, y, z, stripe);
+      await w.setBlock(x1 + 1, y, z, stripe);
+    }
+    for (const [x, z] of [[x0 - 1, z0 - 1], [x1 + 1, z0 - 1], [x0 - 1, z1 + 1], [x1 + 1, z1 + 1]]) await w.setBlock(x, y, z, 'quartz_block');
+  }
+  await w.fill(x0 - 1, top, z0 - 1, x1 + 1, top, z1 + 1, 'glass');
+  for (let x = x0 - 1; x <= x1 + 1; x++) {
+    for (const z of [z0 - 1, z1 + 1]) await w.setBlock(x, top, z, (x - x0) % 5 === 0 ? 'sea_lantern' : 'quartz_block');
+  }
+  for (let z = z0; z <= z1; z++) {
+    for (const x of [x0 - 1, x1 + 1]) await w.setBlock(x, top, z, (z - z0) % 5 === 0 ? 'sea_lantern' : 'quartz_block');
+  }
+}
+
 const VOID_META = (server) => ({ terrain_enabled: false, start_time: 0.25, rain_cycle: false, snow_cycle: false, server_spawn: SPAWN, server });
 
 export const PRESETS = {
@@ -68,6 +102,12 @@ export const PRESETS = {
     mode: 1,
     type: 1,
   },
+  city: {
+    label: 'Cidade',
+    description: 'A cidade do jogo: ruas, prédios e quarteirões gerados pela seed. Sobrevivência.',
+    mode: 0,
+    type: 2,
+  },
   void: {
     label: 'Vazio',
     description: 'Nada além de uma plataforma de pedra. Para construir do zero (um lobby, por exemplo).',
@@ -79,8 +119,20 @@ export const PRESETS = {
     },
   },
   lobby: {
-    label: 'Lobby',
-    description: 'Praça protegida com portais para os outros mundos. Só ops constroem.',
+    label: 'Lobby grande',
+    description: 'Praça com o logo do Voxelion, lojinhas (emblemas, títulos, cores, skins, patentes), quiosques, jardins, parkour e portais. Só ops constroem.',
+    mode: 1,
+    type: 1,
+    meta: { ...VOID_META({ protected: true, voidY: 40, portals: [], minigame: { type: 'lobby' } }), server_spawn: LOBBY_SPAWN },
+    async build(w, { worlds }) {
+      const { zones, parkour, portals } = await buildLobby(w, { worlds });
+      Object.assign(w.settings.minigame, { zones, parkour });
+      w.settings.portals = portals;
+    },
+  },
+  lobby_simple: {
+    label: 'Lobby simples',
+    description: 'Praça pequena e protegida com 3 portais para os outros mundos. Só ops constroem.',
     mode: 1,
     type: 1,
     meta: VOID_META({ protected: true, voidY: 30, portals: [] }),
@@ -111,26 +163,31 @@ export const PRESETS = {
   },
   build_battle: {
     label: 'Build Battle',
-    description: 'Cada jogador ganha um lote e um tema; no fim do tempo todos visitam e votam.',
+    description: 'Câmaras de vidro de 21×21 flutuando no vazio (como no Hypixel): cada jogador constrói na sua com o mesmo tema; no fim todos visitam e votam.',
     mode: 1,
     type: 1,
     meta: VOID_META({ protected: true, voidY: 30, minigame: { type: 'build_battle' } }),
     async build(w) {
-      // área de espera
-      await disc(w, 0, FLOOR, 0, 10, 'white_concrete');
-      await ring(w, 0, FLOOR, 0, 8, 10, 'light_blue_concrete');
+      // sala de espera
+      await disc(w, 0, FLOOR, 0, 12, 'white_concrete');
+      await ring(w, 0, FLOOR, 0, 10, 12, 'light_blue_concrete');
+      await ring(w, 0, FLOOR + 1, 0, 11, 12, 'light_blue_stained_glass');
       await w.setBlock(0, FLOOR, 0, 'sea_lantern');
-      // lotes: 8 de 15 x 15, em duas fileiras
-      const size = 15;
+      for (const [x, z] of [[9, 0], [-9, 0], [0, 9], [0, -9]]) {
+        await w.fill(x, FLOOR + 1, z, x, FLOOR + 3, z, 'quartz_block');
+        await w.setBlock(x, FLOOR + 4, z, 'sea_lantern');
+      }
+      // câmaras: 12, em 3 fileiras de 4, a leste da sala de espera
+      const size = 21;
+      const height = 24;
       const plots = [];
-      for (let i = 0; i < 8; i++) {
-        const x0 = 40 + (i % 4) * (size + 9);
-        const z0 = Math.floor(i / 4) * (size + 9) - size;
-        await w.fill(x0 - 1, FLOOR, z0 - 1, x0 + size, FLOOR, z0 + size, 'light_gray_concrete');
-        await w.fill(x0, FLOOR, z0, x0 + size - 1, FLOOR, z0 + size - 1, 'grass');
+      for (let i = 0; i < 12; i++) {
+        const x0 = 40 + (i % 4) * (size + 11);
+        const z0 = Math.floor(i / 4) * (size + 11) - 48;
+        await buildChamber(w, x0, z0, size, height, 'grass');
         plots.push({ x0, z0 });
       }
-      Object.assign(w.settings.minigame, { plots, plotSize: size, floorY: FLOOR, plotHeight: 30 });
+      Object.assign(w.settings.minigame, { plots, plotSize: size, floorY: FLOOR, plotHeight: height, chambers: true });
     },
   },
   oneblock: {
@@ -159,7 +216,14 @@ export const PRESETS = {
   },
   plots: {
     label: 'Sobrevivência com plots',
-    description: 'Superplano dividido em terrenos com ruas. Cada jogador pega o seu (/plot auto) e só ele constrói lá.',
+    description: 'O mundo normal do jogo (árvores, vilas, cavernas, minérios) com terrenos de 64×64 para cada jogador. /plot auto pega um; a natureza em volta é livre.',
+    mode: 0,
+    type: 0,
+    meta: { server: { minigame: { type: 'plots', terrain: true, plotSize: 64, road: 0, maxPlots: 2, spawnProtection: 24 } } },
+  },
+  plots_flat: {
+    label: 'Plots no superplano',
+    description: 'Superplano com ruas e terrenos de 32×32 (só construção, sem recursos naturais).',
     mode: 0,
     type: 1,
     // o superplano do jogo tem a grama em y = 54; o spawn fica no cruzamento de ruas perto de 0, 0
@@ -184,4 +248,9 @@ export const PRESET_BLOCKS = [
   // skyblock e plots
   'dirt', 'sand', 'water', 'lava', 'bedrock', 'oak_log', 'oak_leaves',
   'polished_andesite', 'smooth_stone_slab', 'bricks_slab',
+  ...LOBBY_BLOCKS,
+  // câmaras do Build Battle e os pisos que o jogador pode escolher
+  'glass', 'light_blue_stained_glass', 'white_concrete', 'light_blue_concrete',
+  'moss_block', 'podzol', 'sand', 'red_sand', 'snow', 'packed_ice', 'netherrack', 'end_stone', 'oak_planks', 'dark_oak_planks',
+  'stone_bricks', 'quartz_block', 'black_concrete', 'blue_concrete', 'pink_concrete', 'lime_concrete', 'terracotta', 'purpur', 'clay', 'mud',
 ];

@@ -14,6 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { saveSettings } from './config.js';
 import { runCommand } from './commands.js';
+import { exportConfig, importConfig } from './config_export.js';
 import { HUD_DEFAULTS, cleanHud } from './hud.js';
 import { MINIGAMES, hiddenConfig } from './minigames/index.js';
 import { presetList } from './presets.js';
@@ -214,7 +215,7 @@ export class AdminPanel {
 
     // ---------------------------------------------------------------- jogadores
     if (route === '/players' && m === 'GET') return json(res, 200, { online: this._online(), known: await server.players.all() });
-    let mm = route.match(/^\/players\/([A-Za-z0-9_]{3,16})\/(kick|ban|op|deop|send|message|tp)$/);
+    let mm = route.match(/^\/players\/([A-Za-z0-9_]{3,16})\/(kick|ban|op|deop|send|message|tp|coins)$/);
     if (mm && m === 'POST') return json(res, 200, await this._playerAction(mm[1], mm[2], await readJson(req)));
 
     // ---------------------------------------------------------------- listas
@@ -258,6 +259,22 @@ export class AdminPanel {
       });
       return json(res, 200, { id: w.id });
     }
+    // ---------------------------------------------------------------- exportar / restaurar configuração
+    if (route === '/config/export' && m === 'GET') {
+      const zip = await exportConfig(server, { worlds: url.searchParams.get('worlds') === '1', accounts: url.searchParams.get('accounts') === '1' });
+      const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+      server.log.info('Painel: configuração exportada');
+      res.writeHead(200, { 'content-type': 'application/zip', 'content-disposition': `attachment; filename="voxelion-config-${stamp}.zip"`, 'content-length': zip.length });
+      return res.end(zip);
+    }
+    if (route === '/config/import' && m === 'POST') {
+      const buf = await readBody(req, (server.cfg.admin.maxUploadMB ?? 200) * 1024 * 1024);
+      try {
+        return json(res, 200, await importConfig(server, buf));
+      } catch (err) {
+        throw new HttpError(400, err.message);
+      }
+    }
     if (route === '/worlds/import' && m === 'POST') {
       const id = url.searchParams.get('id') ?? '';
       if (!WORLD_ID_RE.test(id)) throw new HttpError(400, 'Id inválido: use letras minúsculas, números, _ ou -.');
@@ -271,6 +288,30 @@ export class AdminPanel {
       }
       return json(res, 200, { id: w.id });
     }
+    // ---------------------------------------------------------------- backups
+    if (route === '/backups' && m === 'GET') return json(res, 200, { list: await server.backups.list(), last: server.backups.last, storage: server.storage });
+    if (route === '/backups' && m === 'POST') return json(res, 200, await server.backups.run('painel'));
+    // ---------------------------------------------------------------- contas (banco SQLite)
+    if (route === '/accounts' && m === 'GET') {
+      const q = new URL(req.url, 'http://x').searchParams.get('q') ?? '';
+      return json(res, 200, { status: server.accounts.status(), list: server.accounts.list({ search: q, limit: 200 }) });
+    }
+    mm = route.match(/^\/accounts\/([A-Za-z0-9_]{3,16})\/reset$/);
+    if (mm && m === 'POST') {
+      const ok = server.accounts.setPassword(mm[1], null);
+      await server.players.resetAuth(mm[1]);
+      server.log.info(`Painel: conta de ${mm[1]} sem senha e sem token`);
+      return json(res, 200, { ok });
+    }
+    mm = route.match(/^\/backups\/([a-z0-9_-]{1,32}-[\dT-]+\.(?:zip|db))$/);
+    if (mm && m === 'GET') {
+      const file = path.join(server.backups.dir, mm[1]);
+      const buf = await fsp.readFile(file).catch(() => null);
+      if (!buf) throw new HttpError(404, 'Backup não existe.');
+      res.writeHead(200, { 'content-type': mm[1].endsWith('.db') ? 'application/octet-stream' : 'application/zip', 'content-disposition': `attachment; filename="${mm[1]}"`, 'content-length': buf.length });
+      return res.end(buf);
+    }
+
     mm = route.match(/^\/worlds\/([a-z0-9_-]{1,32})(\/download|\/game)?$/);
     if (mm) {
       const w = server.worlds.get(mm[1]);
@@ -311,6 +352,7 @@ export class AdminPanel {
         error: server.mc ? (server.mc.error ?? null) : 'ainda não implementado',
       },
       online: this._online(),
+      storage: { ...server.storage, backupsDir: server.backups?.dir, lastBackup: server.backups?.last ?? null },
     };
   }
 
@@ -338,6 +380,8 @@ export class AdminPanel {
       ip: s.ip,
       op: s.isOp,
       kind: s.kind,
+      coins: this.server.economy.coins(s),
+      rank: this.server.economy.rank(s.record)?.name ?? null,
     }));
   }
 
@@ -447,6 +491,19 @@ export class AdminPanel {
       return s;
     };
     switch (action) {
+      case 'coins': {
+        const n = Math.trunc(Number(b.amount));
+        if (!Number.isFinite(n) || n === 0 || Math.abs(n) > 1e9) throw new HttpError(400, 'Quantidade inválida.');
+        if (s) server.economy.add(s, n, n > 0 ? 'presente da administração' : '');
+        else {
+          const rec = await server.players.load(name);
+          if (!rec) throw new HttpError(404, `${name} nunca entrou aqui.`);
+          server.economy.addOffline(rec, n);
+          await server.players.save(rec);
+        }
+        server.log.info(`Painel: ${n > 0 ? '+' : ''}${n} moedas para ${name}`);
+        break;
+      }
       case 'kick':
         need().kick(b.reason ? String(b.reason).slice(0, 200) : 'Expulso por um administrador.');
         break;

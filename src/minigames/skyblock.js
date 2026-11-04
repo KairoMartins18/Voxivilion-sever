@@ -103,6 +103,7 @@ export class Skyblock extends IslandGame {
       if (level > (isl.level ?? 0)) {
         s.title(`Ilha nível ${level}`, '', 3);
         this.say(`A ilha de ${s.name} chegou ao nível ${level}!`);
+        this.server.economy.add(s, 20 * (level - (isl.level ?? 0)), `ilha nível ${level}`);
       }
       Object.assign(isl, { blocks, level });
     } finally {
