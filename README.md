@@ -46,11 +46,15 @@ mundo de entrada) é gravado em `data/settings.json` e vale sobre o `config.json
 ### Mundos e lobby
 
 - **Novo mundo:** escolha um preset: *Mundo normal*, *Superplano*, *Vazio* (só uma plataforma),
-  *Lobby* (praça protegida com 3 portais), *Build Battle* ou *OneBlock*.
+  *Lobby* (praça flutuante decorada, com fonte, jardins e 6 portais), *Build Battle* ou *OneBlock*.
 - **Lobby personalizado:** construa no singleplayer, zipe a pasta do mundo e envie em *Mundos →
   Enviar mundo (.zip)* marcando **usar como lobby**. Ele vira o mundo de entrada e fica protegido
   (só ops constroem). Depois ajuste o spawn (ou use `/setworldspawn` lá dentro) e os portais.
 - **Portais:** caixas (min/max) que levam a outro mundo quando o jogador entra nelas.
+  No lobby do preset eles são a porta de entrada dos minigames: cada minigame criado depois ganha
+  sozinho o primeiro portal livre do mundo de entrada, e a moldura muda de visual conforme o
+  destino (arco-íris no Build Battle, tronco e folhas no OneBlock, pedra com musgo num mundo
+  comum, escura quando não leva a lugar nenhum). Apagar o mundo apaga o portal de novo.
 - Todo login começa no **mundo de entrada**; em cada mundo vale a última posição e o inventário
   daquele mundo.
 - Apagar ou substituir um mundo guarda o anterior em `worlds/.lixeira/`.

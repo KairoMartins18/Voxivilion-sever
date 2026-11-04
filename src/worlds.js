@@ -74,7 +74,7 @@ export class WorldManager {
       type: type ?? p.type ?? 0,
       extraMeta: structuredClone(p.meta ?? {}),
     });
-    if (p.build) await p.build(w, { worlds: this.list().filter((o) => o !== w).map((o) => o.id) });
+    if (p.build) await p.build(w, { worlds: this.list().filter((o) => o !== w) });
     await w.save();
     this.log.info(`Mundo "${id}" criado (preset ${preset})`);
     return w;

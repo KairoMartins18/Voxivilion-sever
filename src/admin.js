@@ -14,10 +14,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { saveSettings } from './config.js';
 import { runCommand } from './commands.js';
+import { isFrame } from './lobby.js';
 import { MINIGAMES } from './minigames/index.js';
 import { presetList } from './presets.js';
 import { PLAYER_NAME_RE } from './constants.js';
 import { WORLD_ID_RE } from './worlds.js';
+
+const frameKey = (f) => `${f.x},${f.y ?? ''},${f.z},${f.axis}`;
 
 const PANEL_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'panel');
 const SESSION_MS = 12 * 60 * 60 * 1000;
@@ -388,13 +391,20 @@ export class AdminPanel {
     }
     if (b.portals !== undefined) {
       if (!Array.isArray(b.portals)) throw new HttpError(400, 'Portais: lista inválida.');
+      const before = new Map((w.settings.portals ?? []).filter((pt) => isFrame(pt?.frame)).map((pt) => [frameKey(pt.frame), pt.target]));
       w.settings.portals = b.portals.map((pt) => {
         const box = (v) => (Array.isArray(v) && v.length === 3 && v.every((n) => Number.isFinite(Number(n))) ? v.map(Number) : null);
         const min = box(pt.min);
         const max = box(pt.max);
         if (!min || !max) throw new HttpError(400, 'Portal: min e max precisam de x, y e z.');
-        return { label: String(pt.label ?? '').slice(0, 40), target: String(pt.target ?? ''), min: min.map((v, i) => Math.min(v, max[i])), max: max.map((v, i) => Math.max(v, min[i])) };
+        const out = { label: String(pt.label ?? '').slice(0, 40), target: String(pt.target ?? ''), min: min.map((v, i) => Math.min(v, max[i])), max: max.map((v, i) => Math.max(v, min[i])) };
+        if (isFrame(pt.frame)) out.frame = { x: pt.frame.x, y: pt.frame.y, z: pt.frame.z, axis: pt.frame.axis };
+        return out;
       });
+      // moldura desenhada pelo servidor: troca o visual quando o destino muda
+      for (const pt of w.settings.portals) {
+        if (pt.frame && before.get(frameKey(pt.frame)) !== pt.target) await server.dressPortal(w, pt);
+      }
     }
     let restart = false;
     if (b.minigame !== undefined) {

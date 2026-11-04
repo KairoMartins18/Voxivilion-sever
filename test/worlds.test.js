@@ -155,8 +155,27 @@ test('painel cria mundos pelos presets; lobby vira entrada', async () => {
   assert.equal(r.body.default, 'lobby'); // "lobby" existe e não há outro escolhido
   const lobby = r.body.worlds.find((w) => w.id === 'lobby');
   assert.equal(lobby.protected, true);
-  assert.deepEqual(lobby.portals.map((p) => p.target), ['world', 'build', 'ob']);
+  // minigames ganham os primeiros portais; as vagas que sobram ficam apagadas
+  assert.deepEqual(lobby.portals.map((p) => p.target), ['build', 'ob', 'world', '', '', '']);
+  assert.ok(lobby.portals.every((p) => p.frame));
   assert.equal(r.body.worlds.find((w) => w.id === 'build').game.plots, 8);
+});
+
+test('lobby: minigame novo ganha um portal livre; apagar o mundo apaga o portal', async () => {
+  const lobby = server.worlds.get('lobby');
+  const r = await panel.call('/worlds', { method: 'POST', body: { id: 'ob2', preset: 'oneblock' } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const pt = lobby.settings.portals[3];
+  assert.equal(pt.target, 'ob2');
+  assert.equal(pt.label, 'OneBlock');
+  // a moldura ganhou o visual do OneBlock: grama flutuando em cima
+  assert.equal(await lobby.getMod(pt.frame.x, 64 + 7, pt.frame.z), 'grass');
+  const del = await panel.call('/worlds/ob2', { method: 'DELETE' });
+  assert.equal(del.status, 200, JSON.stringify(del.body));
+  assert.equal(lobby.settings.portals[3].target, '');
+  assert.equal(await lobby.getMod(pt.frame.x, 64 + 7, pt.frame.z), 'air');
+  const [px, pz] = pt.frame.axis === 'x' ? [pt.frame.x + 2, pt.frame.z] : [pt.frame.x, pt.frame.z + 2];
+  assert.equal(await lobby.getMod(px, 64 + 1, pz), 'blackstone'); // coluna do portal apagado
 });
 
 test('jogador antigo mantém o token e a posição no mundo antigo', async () => {
@@ -178,8 +197,8 @@ test('lobby: protegido, portal leva a outro mundo, vazio devolve ao spawn', asyn
   const w = await a.join('Andarilho');
   assert.equal(w.world.id, 'lobby');
   assert.equal(w.world.terrain_enabled, false);
-  assert.deepEqual(w.you.p, [0.5, 65, 0.5]);
-  a.send({ t: 'move', p: [0.5, 65, 0.5], r: [0, 0], f: 0 });
+  assert.deepEqual(w.you.p, [0.5, 65, 10.5]);
+  a.send({ t: 'move', p: [0.5, 65, 10.5], r: [0, 0], f: 0 });
   a.send({ t: 'block', x: 1, y: 65, z: 1, b: 'stone' });
   assert.match((await a.wait('block_reject')).why, /protegido/);
 
@@ -189,19 +208,19 @@ test('lobby: protegido, portal leva a outro mundo, vazio devolve ao spawn', asyn
   assert.ok(ch.pal.includes('sea_lantern'));
 
   // cair no vazio
-  a.send({ t: 'move', p: [0.5, 50, 0.5], r: [0, 0], f: 0 });
-  a.send({ t: 'move', p: [0.5, 20, 0.5], r: [0, 0], f: 0 });
-  assert.deepEqual((await a.wait('teleport')).p, [0.5, 65, 0.5]);
+  a.send({ t: 'move', p: [0.5, 50, 10.5], r: [0, 0], f: 0 });
+  a.send({ t: 'move', p: [0.5, 20, 10.5], r: [0, 0], f: 0 });
+  assert.deepEqual((await a.wait('teleport')).p, [0.5, 65, 10.5]);
 
-  // portal norte (z = -14) leva ao mundo "world"
+  // terceiro portal (leste, x = 19, z = -7) leva ao mundo "world"
   await new Promise((r) => setTimeout(r, 1100)); // passa a janela pós-teleporte
-  for (const z of [-4, -8, -12, -14]) {
-    a.send({ t: 'move', p: [0.5, 65, z + 0.5], r: [0, 0], f: 0 });
+  for (const [x, z] of [[4, 6], [8, 2], [12, -2], [16, -5], [17, -6.5]]) {
+    a.send({ t: 'move', p: [x + 0.5, 65, z + 0.5], r: [0, 0], f: 0 });
     await new Promise((r) => setTimeout(r, 60));
   }
   // o portal só vale depois do tempo de espera de 3 s desde a entrada no mundo
   await new Promise((r) => setTimeout(r, 2000));
-  a.send({ t: 'move', p: [0.5, 66, -13.5], r: [0, 0], f: 0 });
+  a.send({ t: 'move', p: [19.5, 66, -6.5], r: [0, 0], f: 0 });
   const sw = await a.switched();
   assert.equal(sw.world.id, 'world');
   assert.equal(sw.world.seed, 7);
@@ -282,11 +301,11 @@ test('/setworldspawn muda o spawn do mundo de quem digitou', async () => {
   await server.lists.ops.add('Construtora');
   const a = new Client();
   await a.join('Construtora');
-  a.send({ t: 'move', p: [3.2, 66, -2.7], r: [0, 0], f: 0 });
+  a.send({ t: 'move', p: [3.2, 66, 7.3], r: [0, 0], f: 0 });
   a.send({ t: 'chat', m: '/setworldspawn' });
-  assert.deepEqual((await a.wait('spawn')).p, [3.5, 66, -2.5]);
-  assert.deepEqual(server.worlds.get('lobby').spawnPoint(), [3.5, 66, -2.5]);
-  a.send({ t: 'chat', m: '/setworldspawn 0.5 65 0.5' });
+  assert.deepEqual((await a.wait('spawn')).p, [3.5, 66, 7.5]);
+  assert.deepEqual(server.worlds.get('lobby').spawnPoint(), [3.5, 66, 7.5]);
+  a.send({ t: 'chat', m: '/setworldspawn 0.5 65 10.5' });
   await a.wait('spawn');
   await a.close();
 });

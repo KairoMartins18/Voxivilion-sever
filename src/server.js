@@ -10,6 +10,7 @@ import { applySettings, loadSettings } from './config.js';
 import { BLOCK_NAME_RE, PLAYER_NAME_RE, PROTOCOL_VERSION, WORLD_HEIGHT, chunkOf, regionOf } from './constants.js';
 import { runCommand } from './commands.js';
 import { loadLists } from './lists.js';
+import { isFrame, makePortal, portalBlocks, portalLabel, themeFor } from './lobby.js';
 import { createMinigame } from './minigames/index.js';
 import { PlayerStore } from './players.js';
 import { TokenBucket } from './ratelimit.js';
@@ -805,12 +806,51 @@ export class GameServer {
     this.games.get(w.id)?.stop();
     this.games.delete(w.id);
     await this.worlds.remove(id);
+    // portais desenhados que levavam para lá ficam apagados (e livres para o próximo minigame)
+    for (const o of this.worlds.list()) {
+      const pts = o.settings.portals;
+      if (!Array.isArray(pts) || !pts.some((pt) => pt?.target === w.id)) continue;
+      for (let i = 0; i < pts.length; i++) {
+        if (pts[i]?.target !== w.id) continue;
+        if (isFrame(pts[i].frame)) {
+          pts[i] = makePortal(pts[i].frame, null, `Portal ${i + 1}`);
+          await this.dressPortal(o, pts[i]);
+        } else {
+          pts[i].target = '';
+        }
+      }
+      await o.save();
+    }
   }
 
   async createWorld(id, opts) {
     const w = await this.worlds.create(id, opts);
     this._attachGame(w);
+    if (w.settings.minigame) await this.linkLobbyPortal(w);
     return w;
+  }
+
+  /**
+   * Liga o primeiro portal livre do lobby (mundo de entrada) ao mundo w e troca o visual da
+   * moldura. Devolve o portal ou null (sem lobby com portal livre, ou já ligado).
+   */
+  async linkLobbyPortal(w) {
+    const lobby = this.worlds.default();
+    const pts = lobby?.settings.portals;
+    if (!lobby || lobby === w || !Array.isArray(pts) || pts.some((pt) => pt?.target === w.id)) return null;
+    const i = pts.findIndex((pt) => isFrame(pt?.frame) && !this.worlds.get(pt.target));
+    if (i < 0) return null;
+    pts[i] = makePortal(pts[i].frame, w, portalLabel(w));
+    await this.dressPortal(lobby, pts[i]);
+    await lobby.save();
+    this.log.info(`Portal ${i + 1} do lobby "${lobby.id}" agora leva a "${w.id}"`);
+    return pts[i];
+  }
+
+  /** Redesenha a moldura de um portal com o tema do destino (e manda para quem está lá). */
+  async dressPortal(w, pt) {
+    if (!isFrame(pt?.frame)) return;
+    await this.applyBlocks(w, portalBlocks(pt.frame, themeFor(this.worlds.get(pt.target))));
   }
 
   async importWorld(id, buf, replace) {

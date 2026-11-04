@@ -305,7 +305,8 @@ function worldCard(w, keepOpen) {
 
 function portalRow(w, p, i) {
   const targets = state.worlds.filter((o) => o.id !== w.id);
-  return h('div', { class: 'form portal', style: 'margin-bottom:10px' },
+  // moldura desenhada pelo servidor (lobby): vai junto ao salvar para o visual acompanhar o destino
+  return h('div', { class: 'form portal', style: 'margin-bottom:10px', 'data-frame': p.frame ? JSON.stringify(p.frame) : '' },
     h('label', {}, 'Nome', h('input', { value: p.label ?? '', 'data-p': 'label' })),
     h('label', {}, 'Destino', h('select', { 'data-p': 'target' }, h('option', { value: '' }, '(nenhum)'), targets.map((o) => h('option', { value: o.id, selected: o.id === p.target }, o.id)))),
     h('label', {}, 'Min (x y z)', h('input', { value: (p.min ?? []).join(' '), 'data-p': 'min' })),
@@ -317,7 +318,8 @@ function portalRow(w, p, i) {
 function readPortal(row) {
   const v = (k) => row.querySelector(`[data-p=${k}]`).value;
   const nums = (k) => v(k).trim().split(/[\s,;]+/).map(Number);
-  return { label: v('label'), target: v('target'), min: nums('min'), max: nums('max') };
+  const frame = row.dataset.frame ? JSON.parse(row.dataset.frame) : undefined;
+  return { label: v('label'), target: v('target'), min: nums('min'), max: nums('max'), frame };
 }
 
 function createWorldCard() {
@@ -397,7 +399,7 @@ function renderMinigames() {
     h('h2', {}, 'Minigames'),
     h('div', { class: 'card' },
       h('h3', {}, 'Presets prontos'),
-      h('p', { class: 'muted' }, 'Cada um cria um mundo com o mapa e as regras do jogo. Ligue um portal no lobby para ele (aba Mundos).'),
+      h('p', { class: 'muted' }, 'Cada um cria um mundo com o mapa e as regras do jogo. Se o mundo de entrada for um lobby com portal livre, o novo minigame ganha um portal lá automaticamente (dá para trocar na aba Mundos).'),
       h('div', { class: 'row' }, quick('build_battle', uniqueId('build'), 'Build Battle'), quick('oneblock', uniqueId('oneblock'), 'OneBlock'), quick('lobby', uniqueId('lobby'), 'Lobby com portais')),
     ),
     games.length ? null : h('p', { class: 'muted' }, 'Nenhum mundo com minigame ainda.'),
