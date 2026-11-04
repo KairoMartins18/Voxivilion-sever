@@ -2,7 +2,7 @@
 // lugar, sorteado da fase atual. As fases avançam com o número de blocos quebrados.
 // O progresso fica no meta.json do mundo (server.minigame.islands).
 
-import { Minigame } from './base.js';
+import { IslandGame } from './islands.js';
 
 export const PHASES = [
   { name: 'Planície', until: 40, blocks: { grass: 6, dirt: 5, oak_log: 4, oak_leaves: 2, sand: 2, clay: 1, pumpkin: 1, melon: 1 } },
@@ -19,11 +19,10 @@ const DEFAULTS = {
   origin: [200, 64, 0],
   spacing: 100,
   perRow: 16,
-  islands: {}, // nome minúsculo -> { i, broken }
   regenDelayMs: 150,
 };
 
-function pick(weights) {
+export function pick(weights) {
   const entries = Object.entries(weights);
   let r = Math.random() * entries.reduce((a, [, w]) => a + w, 0);
   for (const [name, w] of entries) {
@@ -33,79 +32,38 @@ function pick(weights) {
   return entries[0][0];
 }
 
-export class OneBlock extends Minigame {
+export class OneBlock extends IslandGame {
   constructor(server, world) {
     super(server, world, DEFAULTS);
-    this.hudT = 0;
   }
 
   phaseOf(broken) {
     return PHASES.findIndex((p) => broken < p.until);
   }
 
-  _island(s, create = true) {
-    const key = s.name.toLowerCase();
-    let isl = this.cfg.islands[key];
-    if (!isl && create) {
-      const used = new Set(Object.values(this.cfg.islands).map((v) => v.i));
-      let i = 0;
-      while (used.has(i)) i++;
-      isl = this.cfg.islands[key] = { i, broken: 0, name: s.name };
-    }
-    return isl;
-  }
-
-  blockPos(isl) {
-    const [ox, oy, oz] = this.cfg.origin;
-    return [ox + (isl.i % this.cfg.perRow) * this.cfg.spacing, oy, oz + Math.floor(isl.i / this.cfg.perRow) * this.cfg.spacing];
-  }
-
-  _top(isl) {
-    const [x, y, z] = this.blockPos(isl);
-    return [x + 0.5, y + 1, z + 0.5];
-  }
-
-  /** Dono da ilha mais perto de (x, z) se estiver dentro da área dela. */
-  _ownerAt(x, z) {
-    const half = this.cfg.spacing / 2;
-    for (const [key, isl] of Object.entries(this.cfg.islands)) {
-      const [bx, , bz] = this.blockPos(isl);
-      if (Math.abs(x - bx) < half && Math.abs(z - bz) < half) return key;
-    }
-    return null;
+  newIsland() {
+    return { broken: 0 };
   }
 
   async onJoin(s) {
     const fresh = !this.cfg.islands[s.name.toLowerCase()];
-    const isl = this._island(s);
-    const [x, y, z] = this.blockPos(isl);
+    const isl = this.island(s);
+    const [x, y, z] = this.center(isl);
     const cur = await this.world.getMod(x, y, z);
     if (!cur || cur === 'air') await this.setBlocks([[x, y, z, 'grass']]);
     if (fresh) {
-      s.teleport(this._top(isl));
+      s.teleport(this.top(isl));
       s.title('OneBlock', 'Quebre o bloco: ele sempre volta, cada vez diferente', 4);
       s.system('Sua ilha é este bloco. Use /ilha para voltar a ela. Caiu? Você volta para cá.');
     }
-    this._hud(s);
-  }
-
-  onLeave(s) {
-    s.hud(null);
-  }
-
-  canEdit(s, x, y, z) {
-    const owner = this._ownerAt(x, z);
-    if (owner && owner !== s.name.toLowerCase()) return s.isOp ? undefined : `Esta ilha é de ${this.cfg.islands[owner].name ?? owner}.`;
-    // plataforma de entrada (o preset monta em volta de 0, 0)
-    if (Math.abs(x) <= 8 && Math.abs(z) <= 8) return s.isOp ? undefined : 'A plataforma de entrada é protegida.';
-    return undefined; // alcance normal
+    this.drawHud(s);
   }
 
   afterEdit(s, x, y, z, name) {
     if (name !== 'air') return;
-    const isl = this._island(s, false);
+    const isl = this.island(s, false);
     if (!isl) return;
-    const [bx, by, bz] = this.blockPos(isl);
+    const [bx, by, bz] = this.center(isl);
     if (x !== bx || y !== by || z !== bz) return;
     const before = this.phaseOf(isl.broken);
     isl.broken++;
@@ -122,32 +80,15 @@ export class OneBlock extends Minigame {
     }
   }
 
-  respawnPoint(s) {
-    const isl = this._island(s, false);
-    return isl ? this._top(isl) : null;
-  }
-
-  onCommand(s, name) {
-    if (name !== 'ilha' && name !== 'is' && name !== 'island') return false;
-    s.teleport(this._top(this._island(s)));
-    return true;
-  }
-
-  tick(dt) {
-    this.hudT -= dt;
-    if (this.hudT > 0) return;
-    this.hudT = 1;
-    for (const s of this.players) this._hud(s);
-  }
-
-  _hud(s) {
-    const isl = this._island(s, false);
+  drawHud(s) {
+    const isl = this.island(s, false);
     if (!isl) return;
     const i = this.phaseOf(isl.broken);
     const p = PHASES[i];
-    const lines = [`Fase: ${p.name} (${i + 1}/${PHASES.length})`, `Blocos: ${isl.broken}`];
-    if (Number.isFinite(p.until)) lines.push(`Próxima fase: ${p.until - isl.broken}`);
-    s.hud('OneBlock', lines);
+    const lines = ['&7Fase', `&e${p.name} &7(${i + 1}/${PHASES.length})`, '', `&7Blocos: &f${isl.broken}`];
+    if (Number.isFinite(p.until)) lines.push(`&7Próxima fase: &a${p.until - isl.broken}`);
+    lines.push('', '&7/ilha volta para a ilha');
+    s.hud('&bOneBlock', lines);
   }
 
   status() {

@@ -10,7 +10,7 @@ import { applySettings, loadSettings } from './config.js';
 import { BLOCK_NAME_RE, PLAYER_NAME_RE, PROTOCOL_VERSION, WORLD_HEIGHT, chunkOf, regionOf } from './constants.js';
 import { runCommand } from './commands.js';
 import { loadLists } from './lists.js';
-import { isFrame, makePortal, portalBlocks, portalLabel, themeFor } from './lobby.js';
+import { HudManager } from './hud.js';
 import { createMinigame } from './minigames/index.js';
 import { PlayerStore } from './players.js';
 import { TokenBucket } from './ratelimit.js';
@@ -53,6 +53,8 @@ class Session {
     this.queue = Promise.resolve();
     this.alive = true;
     this.kind = 'voxelion';
+    this.gameHud = null;
+    this.hudSent = null;
     const L = server.cfg.limits;
     this.blockBucket = new TokenBucket(L.blocksPerSecond, L.blockBurst);
     this.chatBucket = new TokenBucket(L.chatPerSecond, L.chatBurst);
@@ -107,9 +109,13 @@ class Session {
     this.send({ t: 'teleport', p: this.pos, r: r ?? undefined });
   }
 
-  /** Caixa de texto na lateral da tela (minigames). null tira. */
+  /**
+   * Placar do minigame na lateral (null tira e volta o placar geral). O servidor junta logo e
+   * rodapé e só envia quando muda (src/hud.js).
+   */
   hud(title, lines) {
-    this.send(title === null ? { t: 'hud', clear: true } : { t: 'hud', title, lines });
+    this.gameHud = title === null || title === undefined ? null : { title: String(title), lines: (lines ?? []).map(String) };
+    this.server.hudManager.refresh(this);
   }
 
   /** Título grande no meio da tela. */
@@ -127,6 +133,7 @@ export class GameServer {
     this.pendingNames = new Set();
     this.nextId = 1;
     this.games = new Map(); // id do mundo -> minigame rodando
+    this.hudManager = new HudManager(this);
     this.startedAt = Date.now();
   }
 
@@ -408,6 +415,7 @@ export class GameServer {
     this.broadcast({ t: 'chat', sys: true, m: `${s.name} entrou no jogo.` }, s);
     this.log.info(`${s.name} entrou (${s.ip}${s.kind === 'minecraft' ? ', Minecraft' : ''}), ${this.byName.size}/${this.cfg.maxPlayers} online`);
     if (this.cfg.motd) s.system(this.cfg.motd);
+    this.hudManager.welcome(s);
   }
 
   /** Registros de antes dos vários mundos guardavam pos/rot/data na raiz: passam para o mundo antigo. */
@@ -482,6 +490,8 @@ export class GameServer {
     }
     this.broadcastWorld(w, { t: 'join', id: s.id, name: s.name, p: s.pos, r: s.rot, f: s.flags }, s);
     const game = this.games.get(w.id);
+    s.gameHud = null;
+    this.hudManager.reset(s); // o cliente limpa o placar ao trocar de cena
     if (game) Promise.resolve(game.onJoin(s)).catch((e) => this.log.error(`Minigame ${w.id} (entrada de ${s.name}): ${e.stack ?? e}`));
   }
 
@@ -741,6 +751,7 @@ export class GameServer {
 
   _tick(dt) {
     for (const w of this.worlds.list()) w.tick(dt, this.cfg.dayMinutes);
+    this.hudManager.tick(dt);
     for (const g of this.games.values()) {
       try {
         g.tick?.(dt);
@@ -806,51 +817,12 @@ export class GameServer {
     this.games.get(w.id)?.stop();
     this.games.delete(w.id);
     await this.worlds.remove(id);
-    // portais desenhados que levavam para lá ficam apagados (e livres para o próximo minigame)
-    for (const o of this.worlds.list()) {
-      const pts = o.settings.portals;
-      if (!Array.isArray(pts) || !pts.some((pt) => pt?.target === w.id)) continue;
-      for (let i = 0; i < pts.length; i++) {
-        if (pts[i]?.target !== w.id) continue;
-        if (isFrame(pts[i].frame)) {
-          pts[i] = makePortal(pts[i].frame, null, `Portal ${i + 1}`);
-          await this.dressPortal(o, pts[i]);
-        } else {
-          pts[i].target = '';
-        }
-      }
-      await o.save();
-    }
   }
 
   async createWorld(id, opts) {
     const w = await this.worlds.create(id, opts);
     this._attachGame(w);
-    if (w.settings.minigame) await this.linkLobbyPortal(w);
     return w;
-  }
-
-  /**
-   * Liga o primeiro portal livre do lobby (mundo de entrada) ao mundo w e troca o visual da
-   * moldura. Devolve o portal ou null (sem lobby com portal livre, ou já ligado).
-   */
-  async linkLobbyPortal(w) {
-    const lobby = this.worlds.default();
-    const pts = lobby?.settings.portals;
-    if (!lobby || lobby === w || !Array.isArray(pts) || pts.some((pt) => pt?.target === w.id)) return null;
-    const i = pts.findIndex((pt) => isFrame(pt?.frame) && !this.worlds.get(pt.target));
-    if (i < 0) return null;
-    pts[i] = makePortal(pts[i].frame, w, portalLabel(w));
-    await this.dressPortal(lobby, pts[i]);
-    await lobby.save();
-    this.log.info(`Portal ${i + 1} do lobby "${lobby.id}" agora leva a "${w.id}"`);
-    return pts[i];
-  }
-
-  /** Redesenha a moldura de um portal com o tema do destino (e manda para quem está lá). */
-  async dressPortal(w, pt) {
-    if (!isFrame(pt?.frame)) return;
-    await this.applyBlocks(w, portalBlocks(pt.frame, themeFor(this.worlds.get(pt.target))));
   }
 
   async importWorld(id, buf, replace) {

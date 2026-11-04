@@ -3,8 +3,7 @@
 // colocado aqui pelo servidor (e é ele quem guarda). Os nomes de bloco são os do jogo
 // (test/fixtures/game-blocks.txt confere).
 
-import { FLOOR, LOBBY_BLOCKS, LOBBY_SPAWN, buildLobby } from './lobby.js';
-
+const FLOOR = 64;
 const SPAWN = [0.5, FLOOR + 1, 0.5];
 
 /** Disco (preenchido) de raio r no plano y. */
@@ -23,6 +22,35 @@ async function ring(w, cx, y, cz, r0, r1, name) {
       if (d <= r1 * r1 + r1 && d > r0 * r0 + r0) await w.setBlock(cx + x, y, cz + z, name);
     }
   }
+}
+
+/**
+ * Moldura de portal virada para o centro, com a abertura (3 x 4) livre para passar.
+ * Devolve a zona que o servidor confere em cada movimento.
+ */
+async function portalFrame(w, cx, cz, axis, target, label) {
+  // axis "x": a moldura se estende em x (portal na frente/atrás, z fixo); "z": o contrário
+  const along = (i) => (axis === 'x' ? [cx + i, cz] : [cx, cz + i]);
+  for (let i = -2; i <= 2; i++) {
+    for (let y = FLOOR + 1; y <= FLOOR + 6; y++) {
+      const edge = Math.abs(i) === 2 || y === FLOOR + 6;
+      const [x, z] = along(i);
+      if (edge) await w.setBlock(x, y, z, 'obsidian');
+    }
+    const [x, z] = along(i);
+    await w.setBlock(x, FLOOR, z, Math.abs(i) < 2 ? 'amethyst_block' : 'obsidian');
+  }
+  const [gx, gz] = along(0);
+  await w.setBlock(gx, FLOOR + 7, gz, 'glowstone');
+  const [ax, az] = along(-1);
+  const [bx, bz] = along(1);
+  return {
+    label,
+    target,
+    // a abertura, com 1 bloco de folga para cada lado (quem passa rápido não pula a zona)
+    min: [Math.min(ax, bx) - (axis === 'z' ? 1 : 0), FLOOR + 1, Math.min(az, bz) - (axis === 'x' ? 1 : 0)],
+    max: [Math.max(ax, bx) + (axis === 'z' ? 1 : 0), FLOOR + 4, Math.max(az, bz) + (axis === 'x' ? 1 : 0)],
+  };
 }
 
 const VOID_META = (server) => ({ terrain_enabled: false, start_time: 0.25, rain_cycle: false, snow_cycle: false, server_spawn: SPAWN, server });
@@ -52,13 +80,33 @@ export const PRESETS = {
   },
   lobby: {
     label: 'Lobby',
-    description: 'Praça decorada e protegida com 6 portais de entrada para os minigames. Só ops constroem.',
+    description: 'Praça protegida com portais para os outros mundos. Só ops constroem.',
     mode: 1,
     type: 1,
-    meta: { ...VOID_META({ protected: true, voidY: 30, portals: [] }), server_spawn: LOBBY_SPAWN },
+    meta: VOID_META({ protected: true, voidY: 30, portals: [] }),
     async build(w, { worlds }) {
-      // portais: um por minigame que já existe (os criados depois ganham um portal livre sozinhos)
-      await buildLobby(w, worlds);
+      await disc(w, 0, FLOOR, 0, 18, 'smooth_stone');
+      await ring(w, 0, FLOOR, 0, 15, 18, 'quartz_block');
+      await ring(w, 0, FLOOR, 0, 3, 4, 'quartz_block');
+      await disc(w, 0, FLOOR, 0, 1, 'sea_lantern');
+      for (let a = 0; a < 8; a++) {
+        const x = Math.round(Math.cos((a * Math.PI) / 4) * 17);
+        const z = Math.round(Math.sin((a * Math.PI) / 4) * 17);
+        await w.fill(x, FLOOR + 1, z, x, FLOOR + 3, z, 'stone_bricks');
+        await w.setBlock(x, FLOOR + 4, z, 'glowstone');
+      }
+      // até 3 portais: norte, leste, oeste; ligados aos mundos que já existiam ao criar
+      const spots = [
+        [0, -14, 'x'],
+        [14, 0, 'z'],
+        [-14, 0, 'z'],
+      ];
+      const portals = [];
+      for (let i = 0; i < spots.length; i++) {
+        const target = worlds[i] ?? '';
+        portals.push(await portalFrame(w, spots[i][0], spots[i][1], spots[i][2], target, target || `Portal ${i + 1}`));
+      }
+      w.settings.portals = portals;
     },
   },
   build_battle: {
@@ -97,6 +145,26 @@ export const PRESETS = {
       Object.assign(w.settings.minigame, { origin: [200, FLOOR, 0], spacing: 100, islands: {} });
     },
   },
+  skyblock: {
+    label: 'Skyblock',
+    description: 'Cada jogador ganha a ilha clássica no vazio: terra, uma árvore, água e lava. Sobrevivência.',
+    mode: 0,
+    type: 1,
+    meta: VOID_META({ voidY: 0, minigame: { type: 'skyblock' } }),
+    async build(w) {
+      await w.fill(-3, FLOOR, -3, 3, FLOOR, 3, 'oak_planks');
+      for (const [x, z] of [[-3, -3], [3, -3], [-3, 3], [3, 3]]) await w.setBlock(x, FLOOR + 1, z, 'glowstone');
+      Object.assign(w.settings.minigame, { origin: [0, FLOOR, 200], spacing: 120, islands: {} });
+    },
+  },
+  plots: {
+    label: 'Sobrevivência com plots',
+    description: 'Superplano dividido em terrenos com ruas. Cada jogador pega o seu (/plot auto) e só ele constrói lá.',
+    mode: 0,
+    type: 1,
+    // o superplano do jogo tem a grama em y = 54; o spawn fica no cruzamento de ruas perto de 0, 0
+    meta: { start_time: 0.25, server_spawn: [-2.5, 55, -2.5], server: { minigame: { type: 'plots' } } },
+  },
 };
 
 /** Lista para o painel. */
@@ -111,7 +179,9 @@ export function presetList() {
 
 /** Todos os nomes de bloco que os presets e minigames usam (o teste confere contra o jogo). */
 export const PRESET_BLOCKS = [
-  ...LOBBY_BLOCKS,
   'stone', 'smooth_stone', 'quartz_block', 'sea_lantern', 'stone_bricks', 'glowstone', 'obsidian',
   'amethyst_block', 'white_concrete', 'light_blue_concrete', 'light_gray_concrete', 'grass', 'oak_planks', 'air',
+  // skyblock e plots
+  'dirt', 'sand', 'water', 'lava', 'bedrock', 'oak_log', 'oak_leaves',
+  'polished_andesite', 'smooth_stone_slab', 'bricks_slab',
 ];

@@ -29,6 +29,8 @@ const DEFAULTS = {
 const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
 export class BuildBattle extends Minigame {
+  static hidden = ['plots'];
+
   constructor(server, world) {
     super(server, world, DEFAULTS);
     this.state = 'waiting';
@@ -270,22 +272,22 @@ export class BuildBattle extends Minigame {
     const plot = this.plotOf(s);
     switch (this.state) {
       case 'waiting':
-        lines.push(`Jogadores: ${this.players.length}/${this.cfg.minPlayers}`, 'Aguardando jogadores...');
+        lines.push(`&7Jogadores: &f${this.players.length}&7/${this.cfg.minPlayers}`, '&eAguardando jogadores...');
         break;
       case 'countdown':
-        lines.push(`Começa em ${Math.ceil(this.timer)} s`, `Jogadores: ${this.players.length}`);
+        lines.push(`&7Começa em &e${Math.ceil(this.timer)} s`, `&7Jogadores: &f${this.players.length}`);
         break;
       case 'building':
-        lines.push(`Tema: ${this.theme}`, `Tempo: ${fmt(Math.max(0, this.timer))}`, plot >= 0 ? `Seu lote: ${plot + 1}` : 'Assistindo');
+        lines.push('&7Tema', `&d${this.theme}`, '', `&7Tempo: &e${fmt(Math.max(0, this.timer))}`, plot >= 0 ? `&7Seu lote: &a${plot + 1}` : '&7Assistindo');
         break;
       case 'voting':
-        lines.push(`Tema: ${this.theme}`, `Lote ${this.voteIndex + 1}/${this.order.length}`, `Vote 1-5: ${Math.ceil(this.timer)} s`);
+        lines.push('&7Tema', `&d${this.theme}`, '', `&7Lote &f${this.voteIndex + 1}&7/${this.order.length}`, `&eVote 1-5 &7(${Math.ceil(this.timer)} s)`);
         break;
       case 'results':
-        lines.push('Resultado!', ...(this.lastResults?.scores.slice(0, 3).map((r, i) => `${i + 1}º ${r.name} ${r.avg}`) ?? []));
+        lines.push('&6Resultado!', ...(this.lastResults?.scores.slice(0, 3).map((r, i) => `&f${i + 1}º &a${r.name} &7${r.avg}`) ?? []));
         break;
     }
-    s.hud('Build Battle', lines);
+    s.hud('&bBuild Battle', lines);
   }
 
   status() {

@@ -89,8 +89,8 @@ Se o login falhar, chega `{ "t": "kick", "reason": "..." }` e a conexão fecha.
 | `op` | `v: bool` | ganhou/perdeu permissão de admin |
 | `world` | os mesmos campos do `welcome` (sem `token`) | o servidor levou você para outro mundo (portal, `/world`, painel, minigame). Recarregue a cena com esses dados e responda `ready` com o `epoch` |
 | `spawn` | `p: [x,y,z]` | o spawn do mundo mudou (`/setworldspawn`) |
-| `hud` | `title, lines: [texto]` ou `clear: true` | placar na lateral (minigames) |
-| `title` | `text, sub, time` | título grande no meio da tela por `time` segundos |
+| `hud` | `title, lines: [texto], footer?, logo?` ou `clear: true` | placar na lateral (o geral do servidor ou o do minigame). `logo: true` = desenhe o logo do Voxelion no alto. Os textos podem ter cores `&0`–`&9`, `&a`–`&f` (`&r` volta ao normal), no estilo dos códigos de cor clássicos |
+| `title` | `text, sub, time, logo?` | título grande no meio da tela por `time` segundos (`logo: true` = logo em cima; o servidor manda um ao entrar) |
 | `error` | `m, ref` | mensagem inválida (`ref` = tipo que causou). Erros demais derrubam a conexão |
 | `kick` | `reason` | vai ser desconectado |
 | `pong` | `n` | |

@@ -14,19 +14,17 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { saveSettings } from './config.js';
 import { runCommand } from './commands.js';
-import { isFrame } from './lobby.js';
-import { MINIGAMES } from './minigames/index.js';
+import { HUD_DEFAULTS, cleanHud } from './hud.js';
+import { MINIGAMES, hiddenConfig } from './minigames/index.js';
 import { presetList } from './presets.js';
 import { PLAYER_NAME_RE } from './constants.js';
 import { WORLD_ID_RE } from './worlds.js';
-
-const frameKey = (f) => `${f.x},${f.y ?? ''},${f.z},${f.axis}`;
 
 const PANEL_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'panel');
 const SESSION_MS = 12 * 60 * 60 * 1000;
 const LOGIN_WINDOW_MS = 60_000;
 const LOGIN_MAX = 8;
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png' };
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -133,7 +131,7 @@ export class AdminPanel {
 
   async _static(res, p) {
     const rel = p === '/admin' || p === '/admin/' ? 'index.html' : p.slice('/admin/'.length);
-    if (!/^[a-z0-9_-]+\.(html|js|css|svg)$/.test(rel)) return res.writeHead(404).end();
+    if (!/^[a-z0-9_-]+\.(html|js|css|svg|png)$/.test(rel)) return res.writeHead(404).end();
     const file = path.join(PANEL_DIR, rel);
     if (!fs.existsSync(file)) return res.writeHead(404).end();
     res.writeHead(200, {
@@ -206,7 +204,9 @@ export class AdminPanel {
         if (!Number.isInteger(port) || port < 1 || port > 65535) throw new HttpError(400, 'Porta do Minecraft inválida.');
         cfg.minecraft = { ...cfg.minecraft, enabled: !!mc.enabled, port };
       }
+      if (b.hud !== undefined) cfg.hud = cleanHud(b.hud ?? {}, cfg.hud);
       saveSettings(cfg);
+      server.hudManager.refreshAll();
       await server.onSettingsChanged?.();
       server.log.info('Painel: configurações alteradas');
       return json(res, 200, this._settings());
@@ -324,6 +324,7 @@ export class AdminPanel {
       whitelist: !!this.server.whitelistOn,
       defaultWorld: c.defaultWorld,
       minecraft: { enabled: !!c.minecraft.enabled, port: c.minecraft.port },
+      hud: { ...HUD_DEFAULTS, ...c.hud },
       worlds: this.server.worlds.list().map((w) => w.id),
     };
   }
@@ -369,7 +370,7 @@ export class AdminPanel {
 
   /** Opções editáveis do minigame (sem o estado interno: lotes, ilhas). */
   _gameConfig(mg) {
-    const hidden = new Set(['type', 'plots', 'islands', 'origin']);
+    const hidden = hiddenConfig(mg.type);
     return Object.fromEntries(Object.entries(mg).filter(([k]) => !hidden.has(k)));
   }
 
@@ -391,20 +392,13 @@ export class AdminPanel {
     }
     if (b.portals !== undefined) {
       if (!Array.isArray(b.portals)) throw new HttpError(400, 'Portais: lista inválida.');
-      const before = new Map((w.settings.portals ?? []).filter((pt) => isFrame(pt?.frame)).map((pt) => [frameKey(pt.frame), pt.target]));
       w.settings.portals = b.portals.map((pt) => {
         const box = (v) => (Array.isArray(v) && v.length === 3 && v.every((n) => Number.isFinite(Number(n))) ? v.map(Number) : null);
         const min = box(pt.min);
         const max = box(pt.max);
         if (!min || !max) throw new HttpError(400, 'Portal: min e max precisam de x, y e z.');
-        const out = { label: String(pt.label ?? '').slice(0, 40), target: String(pt.target ?? ''), min: min.map((v, i) => Math.min(v, max[i])), max: max.map((v, i) => Math.max(v, min[i])) };
-        if (isFrame(pt.frame)) out.frame = { x: pt.frame.x, y: pt.frame.y, z: pt.frame.z, axis: pt.frame.axis };
-        return out;
+        return { label: String(pt.label ?? '').slice(0, 40), target: String(pt.target ?? ''), min: min.map((v, i) => Math.min(v, max[i])), max: max.map((v, i) => Math.max(v, min[i])) };
       });
-      // moldura desenhada pelo servidor: troca o visual quando o destino muda
-      for (const pt of w.settings.portals) {
-        if (pt.frame && before.get(frameKey(pt.frame)) !== pt.target) await server.dressPortal(w, pt);
-      }
     }
     let restart = false;
     if (b.minigame !== undefined) {
@@ -418,11 +412,11 @@ export class AdminPanel {
     }
     if (b.gameConfig && w.settings.minigame) {
       for (const [k, v] of Object.entries(b.gameConfig)) {
-        if (['type', 'plots', 'islands', 'origin'].includes(k)) continue;
+        if (hiddenConfig(w.settings.minigame.type).has(k)) continue;
         const cur = w.settings.minigame[k];
         if (typeof cur === 'number') w.settings.minigame[k] = Number(v);
         else if (Array.isArray(cur)) w.settings.minigame[k] = Array.isArray(v) ? v.map(String).filter(Boolean) : String(v).split('\n').map((x) => x.trim()).filter(Boolean);
-        else w.settings.minigame[k] = typeof cur === 'boolean' ? !!v : String(v);
+        else w.settings.minigame[k] = typeof cur === 'boolean' ? v === true || v === 'true' : String(v);
       }
       restart = true;
     }

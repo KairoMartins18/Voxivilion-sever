@@ -31,6 +31,9 @@ export const DEFAULTS = {
     port: 25565,
   },
 
+  // Placar lateral com o logo (o painel edita; veja src/hud.js)
+  hud: {},
+
   // Primeiro mundo, criado só se não houver nenhum. "dir" também carrega um mundo antigo (versões
   // anteriores usavam uma pasta só, ./world).
   world: {
@@ -89,12 +92,12 @@ const ENV_KEYS = {
 };
 
 // O que o painel pode mudar em tempo de execução (gravado em data/settings.json, vale sobre tudo).
-export const RUNTIME_KEYS = ['serverName', 'motd', 'maxPlayers', 'password', 'whitelist', 'defaultWorld', 'minecraft'];
+export const RUNTIME_KEYS = ['serverName', 'motd', 'maxPlayers', 'password', 'whitelist', 'defaultWorld', 'minecraft', 'hud'];
 
 export function applySettings(cfg, settings) {
   for (const k of RUNTIME_KEYS) {
     if (!(k in settings)) continue;
-    cfg[k] = k === 'minecraft' ? { ...cfg.minecraft, ...settings.minecraft } : settings[k];
+    cfg[k] = k === 'minecraft' || k === 'hud' ? { ...cfg[k], ...settings[k] } : settings[k];
   }
 }
 

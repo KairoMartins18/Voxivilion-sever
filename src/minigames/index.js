@@ -11,11 +11,20 @@
 
 import { BuildBattle } from './build_battle.js';
 import { OneBlock } from './oneblock.js';
+import { Plots } from './plots.js';
+import { Skyblock } from './skyblock.js';
 
 export const MINIGAMES = {
   build_battle: BuildBattle,
   oneblock: OneBlock,
+  skyblock: Skyblock,
+  plots: Plots,
 };
+
+/** Chaves do estado interno que o painel não mostra como opção. */
+export function hiddenConfig(type) {
+  return new Set(['type', ...(MINIGAMES[type]?.hidden ?? [])]);
+}
 
 export function createMinigame(type, server, world) {
   const Game = MINIGAMES[type];

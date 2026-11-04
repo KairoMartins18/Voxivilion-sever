@@ -9,7 +9,8 @@ Servidor multiplayer dedicado do Voxelion, em Node.js. Os jogadores se conectam 
 - **Vários mundos** (`worlds/<id>/`), com lobby, portais entre eles e `/world <id>`.
 - **Painel de administração** web em `/admin`: jogadores, mundos (criar por preset, enviar e
   baixar `.zip`, spawn, portais, proteção), minigames, moderação, console ao vivo e configurações.
-- **Minigames prontos:** Build Battle e OneBlock, cada um no seu mundo.
+- **Minigames prontos:** Build Battle, OneBlock, Skyblock e um mundo de sobrevivência com plots.
+- **Placar lateral com o logo do Voxelion** para cada jogador (editável no painel, com cores e variáveis).
 - Ops, bans (por nome e por IP), whitelist, senha opcional, autosave, limites contra flood e
   `GET /status` para listas de servidores.
 
@@ -46,15 +47,12 @@ mundo de entrada) é gravado em `data/settings.json` e vale sobre o `config.json
 ### Mundos e lobby
 
 - **Novo mundo:** escolha um preset: *Mundo normal*, *Superplano*, *Vazio* (só uma plataforma),
-  *Lobby* (praça flutuante decorada, com fonte, jardins e 6 portais), *Build Battle* ou *OneBlock*.
+  *Lobby* (praça protegida com 3 portais), *Build Battle*, *OneBlock*, *Skyblock* ou
+  *Sobrevivência com plots*.
 - **Lobby personalizado:** construa no singleplayer, zipe a pasta do mundo e envie em *Mundos →
   Enviar mundo (.zip)* marcando **usar como lobby**. Ele vira o mundo de entrada e fica protegido
   (só ops constroem). Depois ajuste o spawn (ou use `/setworldspawn` lá dentro) e os portais.
 - **Portais:** caixas (min/max) que levam a outro mundo quando o jogador entra nelas.
-  No lobby do preset eles são a porta de entrada dos minigames: cada minigame criado depois ganha
-  sozinho o primeiro portal livre do mundo de entrada, e a moldura muda de visual conforme o
-  destino (arco-íris no Build Battle, tronco e folhas no OneBlock, pedra com musgo num mundo
-  comum, escura quando não leva a lugar nenhum). Apagar o mundo apaga o portal de novo.
 - Todo login começa no **mundo de entrada**; em cada mundo vale a última posição e o inventário
   daquele mundo.
 - Apagar ou substituir um mundo guarda o anterior em `worlds/.lixeira/`.
@@ -69,6 +67,30 @@ mundo de entrada) é gravado em `data/settings.json` e vale sobre o `config.json
 - **OneBlock:** cada jogador ganha uma ilha de um bloco só, que volta sempre que é quebrado, sorteado
   de 8 fases (Planície → Floresta → Subsolo → Deserto → Cavernas → Oceano → Inferno → O Fim).
   O progresso fica salvo no mundo. `/ilha` volta para ela; cair no vazio também.
+- **Skyblock:** cada jogador ganha a ilha clássica em "L" no vazio: terra, areia, uma árvore e uma
+  fonte de água e uma de lava presas na terra (para montar o gerador de pedregulho). O nível da ilha
+  sobe a cada 50 blocos colocados (configurável). `/ilha` volta para ela e `/ilha reiniciar
+  confirmar` apaga tudo e começa do zero.
+- **Sobrevivência com plots:** superplano em modo sobrevivência, dividido em terrenos de 32×32 com
+  ruas de 6 blocos. `/plot auto` dá o terreno livre mais perto do spawn (com uma árvore, porque o
+  superplano não tem madeira). Só o dono e quem ele liberar (`/plot add <jogador>`) constroem nele.
+  Ruas e terrenos livres são protegidos, e a borda fica vermelha quando o terreno tem dono. Cada
+  jogador pode ter 2 terrenos (configurável; ops sem limite). Outros comandos: `/plot pegar` (o
+  terreno onde você está), `/plot casa [n]`, `/plot info`, `/plot remove <jogador>`,
+  `/plot limpar confirmar` e `/plot largar confirmar`. Tamanho do terreno e da rua só valem na
+  criação do mundo.
+
+### Placar dos jogadores
+
+Todo jogador vê na lateral da tela um placar com o logo do Voxelion. Fora dos minigames ele mostra
+o que estiver em *Configurações → Placar dos jogadores* (com prévia ao vivo). Nos minigames, as
+linhas são as do jogo (fase, nível da ilha, tema, terreno...), e o logo e o rodapé continuam.
+
+- Variáveis: `{player}`, `{world}`, `{worldId}`, `{online}`, `{max}`, `{here}` (no mesmo mundo),
+  `{mode}`, `{time}`, `{x}`, `{y}`, `{z}` e `{server}`.
+- Cores: `&b` ciano, `&d` rosa, `&5` roxo, `&e` amarelo, `&6` dourado, `&a` verde, `&c` vermelho,
+  `&9` azul, `&7` cinza, `&f` branco e `&r` volta ao normal.
+- Ao entrar no servidor aparece um título com o logo, o nome do servidor e o MOTD (dá para desligar).
 
 ## Na nuvem: Railway, Fly.io ou Render
 
@@ -169,7 +191,7 @@ No console (sem `/`) ou no chat (com `/`, só ops, exceto os públicos):
 |---|---|
 | `help`, `list`, `msg <jogador> <texto>` | públicos |
 | `world [list \| <id>]`, `lobby` | públicos: lista os mundos, vai para um, volta à entrada |
-| `ilha` (OneBlock), `nota <1-5>` (Build Battle) | públicos, dentro do minigame |
+| `ilha [reiniciar]` (OneBlock, Skyblock), `nota <1-5>` (Build Battle), `plot ...` (plots) | públicos, dentro do minigame |
 | `say <texto>` | aviso para todos |
 | `kick <jogador> [motivo]` | |
 | `ban <jogador> [motivo]`, `ban-ip <jogador\|ip> [motivo]`, `unban <jogador\|ip>` | |

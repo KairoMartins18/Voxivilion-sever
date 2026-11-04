@@ -71,7 +71,7 @@ const fmtTime = (s) => {
 };
 const fmtBytes = (b) => (b > 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b > 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.round(b / 1e3)} KB`);
 const MODES = ['Sobrevivência', 'Criativo'];
-const GAME_LABEL = { build_battle: 'Build Battle', oneblock: 'OneBlock' };
+const GAME_LABEL = { build_battle: 'Build Battle', oneblock: 'OneBlock', skyblock: 'Skyblock', plots: 'Plots' };
 
 // ---------------------------------------------------------------------------
 // Login e navegação
@@ -305,8 +305,7 @@ function worldCard(w, keepOpen) {
 
 function portalRow(w, p, i) {
   const targets = state.worlds.filter((o) => o.id !== w.id);
-  // moldura desenhada pelo servidor (lobby): vai junto ao salvar para o visual acompanhar o destino
-  return h('div', { class: 'form portal', style: 'margin-bottom:10px', 'data-frame': p.frame ? JSON.stringify(p.frame) : '' },
+  return h('div', { class: 'form portal', style: 'margin-bottom:10px' },
     h('label', {}, 'Nome', h('input', { value: p.label ?? '', 'data-p': 'label' })),
     h('label', {}, 'Destino', h('select', { 'data-p': 'target' }, h('option', { value: '' }, '(nenhum)'), targets.map((o) => h('option', { value: o.id, selected: o.id === p.target }, o.id)))),
     h('label', {}, 'Min (x y z)', h('input', { value: (p.min ?? []).join(' '), 'data-p': 'min' })),
@@ -318,8 +317,7 @@ function portalRow(w, p, i) {
 function readPortal(row) {
   const v = (k) => row.querySelector(`[data-p=${k}]`).value;
   const nums = (k) => v(k).trim().split(/[\s,;]+/).map(Number);
-  const frame = row.dataset.frame ? JSON.parse(row.dataset.frame) : undefined;
-  return { label: v('label'), target: v('target'), min: nums('min'), max: nums('max'), frame };
+  return { label: v('label'), target: v('target'), min: nums('min'), max: nums('max') };
 }
 
 function createWorldCard() {
@@ -399,8 +397,8 @@ function renderMinigames() {
     h('h2', {}, 'Minigames'),
     h('div', { class: 'card' },
       h('h3', {}, 'Presets prontos'),
-      h('p', { class: 'muted' }, 'Cada um cria um mundo com o mapa e as regras do jogo. Se o mundo de entrada for um lobby com portal livre, o novo minigame ganha um portal lá automaticamente (dá para trocar na aba Mundos).'),
-      h('div', { class: 'row' }, quick('build_battle', uniqueId('build'), 'Build Battle'), quick('oneblock', uniqueId('oneblock'), 'OneBlock'), quick('lobby', uniqueId('lobby'), 'Lobby com portais')),
+      h('p', { class: 'muted' }, 'Cada um cria um mundo com o mapa e as regras do jogo. Ligue um portal no lobby para ele (aba Mundos).'),
+      h('div', { class: 'row' }, quick('build_battle', uniqueId('build'), 'Build Battle'), quick('oneblock', uniqueId('oneblock'), 'OneBlock'), quick('skyblock', uniqueId('skyblock'), 'Skyblock'), quick('plots', uniqueId('survival'), 'Sobrevivência com plots'), quick('lobby', uniqueId('lobby'), 'Lobby com portais')),
     ),
     games.length ? null : h('p', { class: 'muted' }, 'Nenhum mundo com minigame ainda.'),
     h('div', { class: 'grid2' }, games.map((w) => gameCard(w, keepOpen))),
@@ -431,11 +429,26 @@ function gameCard(w, keepOpen) {
       ? h('table', {}, h('tr', {}, h('th', {}, 'Jogador'), h('th', {}, 'Blocos'), h('th', {}, 'Fase')), isl.slice(0, 10).map((i) => h('tr', {}, h('td', {}, i.name), h('td', {}, i.broken), h('td', {}, i.phase))))
       : h('p', { class: 'muted' }, 'Ninguém jogou ainda.'));
   }
+  if (w.minigame === 'skyblock') {
+    const isl = g.islands ?? [];
+    info.push(isl.length
+      ? h('table', {}, h('tr', {}, h('th', {}, 'Jogador'), h('th', {}, 'Nível'), h('th', {}, 'Blocos')), isl.slice(0, 10).map((i) => h('tr', {}, h('td', {}, i.name), h('td', {}, i.level), h('td', {}, i.blocks))))
+      : h('p', { class: 'muted' }, 'Ninguém jogou ainda.'));
+  }
+  if (w.minigame === 'plots') {
+    const cl = g.claims ?? [];
+    info.push(cl.length
+      ? h('table', {}, h('tr', {}, h('th', {}, 'Terreno'), h('th', {}, 'Dono'), h('th', {}, 'Liberado para')), cl.slice(0, 15).map((c) => h('tr', {}, h('td', {}, c.plot), h('td', {}, c.name), h('td', {}, c.members.join(', ') || '-'))))
+      : h('p', { class: 'muted' }, 'Nenhum terreno com dono ainda.'));
+    if (cl.length > 15) info.push(h('p', { class: 'muted' }, `e mais ${cl.length - 15}`));
+  }
   const cfg = w.gameConfig ?? {};
   const fields = Object.entries(cfg).map(([k, v]) =>
     Array.isArray(v)
       ? h('label', { style: 'grid-column:1/-1' }, labelOf(k), h('textarea', { 'data-g': k }, v.join('\n')))
-      : h('label', {}, labelOf(k), h('input', { type: typeof v === 'number' ? 'number' : 'text', value: v, 'data-g': k })),
+      : typeof v === 'boolean'
+        ? h('label', {}, labelOf(k), h('select', { 'data-g': k }, h('option', { value: 'true', selected: v }, 'Sim'), h('option', { value: 'false', selected: !v }, 'Não')))
+        : h('label', {}, labelOf(k), h('input', { type: typeof v === 'number' ? 'number' : 'text', value: v, 'data-g': k })),
   );
   card.append(
     h('div', { class: 'world-head' }, h('div', {}, h('h3', {}, w.name), h('div', { class: 'muted' }, `${GAME_LABEL[w.minigame]} · ${w.id}`)), h('div', {}, `${w.players.length} jogando`)),
@@ -463,6 +476,8 @@ const LABELS = {
   voteSeconds: 'Votação por lote (s)', resultsSeconds: 'Resultado (s)', themes: 'Temas (um por linha)',
   plotSize: 'Tamanho do lote', floorY: 'Altura do chão', plotHeight: 'Altura máxima do lote', floorBlock: 'Bloco do chão',
   spacing: 'Distância entre ilhas', perRow: 'Ilhas por fileira', regenDelayMs: 'Volta do bloco (ms)',
+  blocksPerLevel: 'Blocos por nível da ilha', maxPlots: 'Terrenos por jogador', prebuild: 'Ruas prontas em volta do spawn (terrenos)',
+  starterTree: 'Árvore em terreno novo', roadBlock: 'Bloco da rua', borderBlock: 'Borda de terreno livre', claimedBorderBlock: 'Borda de terreno com dono',
 };
 const labelOf = (k) => LABELS[k] ?? k;
 
@@ -565,7 +580,66 @@ function renderSettings() {
     ),
     h('p', {}, 'Estado: ', mc.enabled ? (mc.running ? h('span', { class: 'tag on' }, `ouvindo na porta ${mc.port}`) : h('span', { class: 'tag warn' }, mc.error ?? 'não iniciou')) : h('span', { class: 'tag' }, 'desligado'), mc.version ? ` · Minecraft ${mc.version}` : ''),
   );
-  $('#tab-settings').replaceChildren(h('h2', {}, 'Configurações'), card, mcCard);
+  $('#tab-settings').replaceChildren(h('h2', {}, 'Configurações'), card, hudCard(s), mcCard);
+}
+
+// Cores do placar: as mesmas que o jogo desenha (&b, &d...)
+const NL = String.fromCharCode(10);
+const HUD_COLORS = { 0: '#000', 1: '#22a', 2: '#2a2', 3: '#2aa', 4: '#a22', 5: '#a6f', 6: '#fa2', 7: '#aaa', 8: '#555', 9: '#55f', a: '#5f5', b: '#6ef', c: '#f55', d: '#f6f', e: '#ff5', f: '#fff' };
+const HUD_SAMPLE = { server: '', player: 'Jogador', world: 'Lobby', worldId: 'lobby', online: 3, max: 20, here: 2, mode: 'Sobrevivência', time: '08:30', x: 12, y: 65, z: -40, op: '', motd: '' };
+
+function hudText(text, vars) {
+  const out = h('div', { class: 'l' });
+  const filled = String(text).replace(/\{(\w+)\}/g, (all, k) => (k in vars ? String(vars[k]) : all));
+  let color = null;
+  for (const part of filled.split(/(&[0-9a-fr])/)) {
+    const m = part.match(/^&([0-9a-fr])$/);
+    if (m) color = m[1] === 'r' ? null : HUD_COLORS[m[1]];
+    else if (part) out.append(h('span', color ? { style: `color:${color}` } : {}, part));
+  }
+  return out;
+}
+
+function hudCard(s) {
+  const hud = s.hud;
+  const vars = { ...HUD_SAMPLE, server: s.serverName, motd: s.motd };
+  const on = h('input', { type: 'checkbox', checked: hud.enabled });
+  const logo = h('input', { type: 'checkbox', checked: hud.logo });
+  const welcome = h('input', { type: 'checkbox', checked: hud.welcomeTitle });
+  const title = h('input', { type: 'text', value: hud.title, maxlength: 64 });
+  const lines = h('textarea', { rows: 9 }, hud.lines.join(NL));
+  const footer = h('input', { type: 'text', value: hud.footer, maxlength: 64 });
+  const preview = h('div', { class: 'hud-preview' });
+  const draw = () => {
+    preview.replaceChildren(
+      logo.checked ? h('img', { src: '/admin/logo.png', alt: '' }) : null,
+      h('div', { class: 't' }, hudText(title.value, vars)),
+      ...lines.value.split(NL).slice(0, 15).map((l) => hudText(l, vars)),
+      footer.value ? h('div', { class: 'f' }, hudText(footer.value, vars)) : null,
+    );
+    preview.style.opacity = on.checked ? '1' : '.35';
+  };
+  for (const el of [on, logo, title, lines, footer]) el.addEventListener('input', draw);
+  draw();
+  return h('div', { class: 'card' },
+    h('h3', {}, 'Placar dos jogadores'),
+    h('p', { class: 'muted' }, 'Aparece na lateral da tela de quem joga, com o logo do Voxelion. Nos minigames, as linhas são as do jogo (o logo e o rodapé continuam).'),
+    h('div', { class: 'hud-layout' },
+      h('div', { class: 'form' },
+        h('label', { class: 'check' }, on, 'Placar ligado'),
+        h('label', { class: 'check' }, logo, 'Mostrar o logo'),
+        h('label', { class: 'check' }, welcome, 'Título com o logo ao entrar no servidor'),
+        h('label', {}, 'Título', title),
+        h('label', { style: 'grid-column:1/-1' }, 'Linhas (uma por linha, até 15)', lines),
+        h('label', {}, 'Rodapé', footer),
+        h('p', { class: 'muted', style: 'grid-column:1/-1' },
+          'Variáveis: {player} {world} {worldId} {online} {max} {here} (no mesmo mundo) {mode} {time} {x} {y} {z} {server}. ',
+          'Cores: &b ciano, &d rosa, &5 roxo, &e amarelo, &6 dourado, &a verde, &c vermelho, &9 azul, &7 cinza, &f branco, &r normal.'),
+        h('button', { class: 'primary', onclick: () => act(() => api('/settings', { method: 'PUT', body: { hud: { enabled: on.checked, logo: logo.checked, welcomeTitle: welcome.checked, title: title.value, lines: lines.value.split(NL), footer: footer.value } } }), 'Placar salvo') }, 'Salvar placar'),
+      ),
+      preview,
+    ),
+  );
 }
 
 // ---------------------------------------------------------------------------

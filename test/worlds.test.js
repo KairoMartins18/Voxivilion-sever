@@ -155,27 +155,8 @@ test('painel cria mundos pelos presets; lobby vira entrada', async () => {
   assert.equal(r.body.default, 'lobby'); // "lobby" existe e não há outro escolhido
   const lobby = r.body.worlds.find((w) => w.id === 'lobby');
   assert.equal(lobby.protected, true);
-  // minigames ganham os primeiros portais; as vagas que sobram ficam apagadas
-  assert.deepEqual(lobby.portals.map((p) => p.target), ['build', 'ob', 'world', '', '', '']);
-  assert.ok(lobby.portals.every((p) => p.frame));
+  assert.deepEqual(lobby.portals.map((p) => p.target), ['world', 'build', 'ob']);
   assert.equal(r.body.worlds.find((w) => w.id === 'build').game.plots, 8);
-});
-
-test('lobby: minigame novo ganha um portal livre; apagar o mundo apaga o portal', async () => {
-  const lobby = server.worlds.get('lobby');
-  const r = await panel.call('/worlds', { method: 'POST', body: { id: 'ob2', preset: 'oneblock' } });
-  assert.equal(r.status, 200, JSON.stringify(r.body));
-  const pt = lobby.settings.portals[3];
-  assert.equal(pt.target, 'ob2');
-  assert.equal(pt.label, 'OneBlock');
-  // a moldura ganhou o visual do OneBlock: grama flutuando em cima
-  assert.equal(await lobby.getMod(pt.frame.x, 64 + 7, pt.frame.z), 'grass');
-  const del = await panel.call('/worlds/ob2', { method: 'DELETE' });
-  assert.equal(del.status, 200, JSON.stringify(del.body));
-  assert.equal(lobby.settings.portals[3].target, '');
-  assert.equal(await lobby.getMod(pt.frame.x, 64 + 7, pt.frame.z), 'air');
-  const [px, pz] = pt.frame.axis === 'x' ? [pt.frame.x + 2, pt.frame.z] : [pt.frame.x, pt.frame.z + 2];
-  assert.equal(await lobby.getMod(px, 64 + 1, pz), 'blackstone'); // coluna do portal apagado
 });
 
 test('jogador antigo mantém o token e a posição no mundo antigo', async () => {
@@ -197,8 +178,8 @@ test('lobby: protegido, portal leva a outro mundo, vazio devolve ao spawn', asyn
   const w = await a.join('Andarilho');
   assert.equal(w.world.id, 'lobby');
   assert.equal(w.world.terrain_enabled, false);
-  assert.deepEqual(w.you.p, [0.5, 65, 10.5]);
-  a.send({ t: 'move', p: [0.5, 65, 10.5], r: [0, 0], f: 0 });
+  assert.deepEqual(w.you.p, [0.5, 65, 0.5]);
+  a.send({ t: 'move', p: [0.5, 65, 0.5], r: [0, 0], f: 0 });
   a.send({ t: 'block', x: 1, y: 65, z: 1, b: 'stone' });
   assert.match((await a.wait('block_reject')).why, /protegido/);
 
@@ -208,19 +189,19 @@ test('lobby: protegido, portal leva a outro mundo, vazio devolve ao spawn', asyn
   assert.ok(ch.pal.includes('sea_lantern'));
 
   // cair no vazio
-  a.send({ t: 'move', p: [0.5, 50, 10.5], r: [0, 0], f: 0 });
-  a.send({ t: 'move', p: [0.5, 20, 10.5], r: [0, 0], f: 0 });
-  assert.deepEqual((await a.wait('teleport')).p, [0.5, 65, 10.5]);
+  a.send({ t: 'move', p: [0.5, 50, 0.5], r: [0, 0], f: 0 });
+  a.send({ t: 'move', p: [0.5, 20, 0.5], r: [0, 0], f: 0 });
+  assert.deepEqual((await a.wait('teleport')).p, [0.5, 65, 0.5]);
 
-  // terceiro portal (leste, x = 19, z = -7) leva ao mundo "world"
+  // portal norte (z = -14) leva ao mundo "world"
   await new Promise((r) => setTimeout(r, 1100)); // passa a janela pós-teleporte
-  for (const [x, z] of [[4, 6], [8, 2], [12, -2], [16, -5], [17, -6.5]]) {
-    a.send({ t: 'move', p: [x + 0.5, 65, z + 0.5], r: [0, 0], f: 0 });
+  for (const z of [-4, -8, -12, -14]) {
+    a.send({ t: 'move', p: [0.5, 65, z + 0.5], r: [0, 0], f: 0 });
     await new Promise((r) => setTimeout(r, 60));
   }
   // o portal só vale depois do tempo de espera de 3 s desde a entrada no mundo
   await new Promise((r) => setTimeout(r, 2000));
-  a.send({ t: 'move', p: [19.5, 66, -6.5], r: [0, 0], f: 0 });
+  a.send({ t: 'move', p: [0.5, 66, -13.5], r: [0, 0], f: 0 });
   const sw = await a.switched();
   assert.equal(sw.world.id, 'world');
   assert.equal(sw.world.seed, 7);
@@ -301,11 +282,11 @@ test('/setworldspawn muda o spawn do mundo de quem digitou', async () => {
   await server.lists.ops.add('Construtora');
   const a = new Client();
   await a.join('Construtora');
-  a.send({ t: 'move', p: [3.2, 66, 7.3], r: [0, 0], f: 0 });
+  a.send({ t: 'move', p: [3.2, 66, -2.7], r: [0, 0], f: 0 });
   a.send({ t: 'chat', m: '/setworldspawn' });
-  assert.deepEqual((await a.wait('spawn')).p, [3.5, 66, 7.5]);
-  assert.deepEqual(server.worlds.get('lobby').spawnPoint(), [3.5, 66, 7.5]);
-  a.send({ t: 'chat', m: '/setworldspawn 0.5 65 10.5' });
+  assert.deepEqual((await a.wait('spawn')).p, [3.5, 66, -2.5]);
+  assert.deepEqual(server.worlds.get('lobby').spawnPoint(), [3.5, 66, -2.5]);
+  a.send({ t: 'chat', m: '/setworldspawn 0.5 65 0.5' });
   await a.wait('spawn');
   await a.close();
 });
@@ -370,4 +351,97 @@ test('painel: comando, jogador e listas', async () => {
   r = await panel.call('/settings', { method: 'PUT', body: { motd: 'Olá do painel', maxPlayers: 5 } });
   assert.equal(r.body.motd, 'Olá do painel');
   assert.equal(JSON.parse(fs.readFileSync(path.join(tmp, 'data', 'settings.json'), 'utf8')).maxPlayers, 5);
+});
+
+test('placar: geral com logo, do minigame e desligado pelo painel', async () => {
+  const a = new Client();
+  await a.join('Placar');
+  const h = await a.wait('hud');
+  assert.equal(h.logo, true);
+  assert.ok(h.lines.includes('&fPlacar'));
+  assert.equal(h.title, `&b${server.cfg.serverName}`);
+  assert.equal((await a.wait('title')).logo, true); // boas-vindas com o logo
+  a.send({ t: 'chat', m: '/world ob' });
+  await a.switched();
+  const g = await a.wait('hud', (m) => m.title === '&bOneBlock');
+  assert.equal(g.footer, '&5voxelion');
+  a.send({ t: 'chat', m: '/lobby' });
+  await a.switched();
+  let r = await panel.call('/settings', { method: 'PUT', body: { hud: { enabled: false } } });
+  assert.equal(r.body.hud.enabled, false);
+  await a.wait('hud', (m) => m.clear === true);
+  r = await panel.call('/settings', { method: 'PUT', body: { hud: { enabled: true, lines: ['Oi {player}', 'Em {worldId}'] } } });
+  const back = await a.wait('hud', (m) => !m.clear && m.lines[0] === 'Oi Placar');
+  assert.equal(back.lines[1], `Em ${server.worlds.default().id}`);
+  await a.close();
+});
+
+test('Skyblock: ilha em L com árvore, água e lava; /ilha reiniciar refaz', async () => {
+  let r = await panel.call('/worlds', { method: 'POST', body: { id: 'sky', preset: 'skyblock' } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const w = server.worlds.get('sky');
+  const a = new Client();
+  await a.join('Ilheu');
+  a.send({ t: 'chat', m: '/world sky' });
+  await a.switched();
+  const tp = await a.wait('teleport', () => true, 4000);
+  const [x, y, z] = [Math.floor(tp.p[0]), tp.p[1] - 1, Math.floor(tp.p[2]) - 1]; // centro da ilha
+  assert.equal(await w.getMod(x, y, z), 'grass');
+  assert.equal(await w.getMod(x, y, z + 3), 'water');
+  assert.equal(await w.getMod(x + 3, y, z), 'lava');
+  assert.equal(await w.getMod(x - 1, y + 1, z - 1), 'oak_log');
+  a.send({ t: 'move', p: tp.p, r: [0, 0], f: 0 });
+  a.send({ t: 'block', x: x + 1, y: y + 1, z: z + 1, b: 'cobblestone' });
+  await a.wait('hud'); // dá tempo de gravar
+  await new Promise((res) => setTimeout(res, 100));
+  assert.equal(await w.getMod(x + 1, y + 1, z + 1), 'cobblestone');
+  a.send({ t: 'chat', m: '/ilha reiniciar confirmar' });
+  await a.wait('title', (m) => m.text === 'Ilha nova', 4000);
+  assert.equal(await w.getMod(x + 1, y + 1, z + 1), 'air');
+  assert.equal(await w.getMod(x - 1, y + 1, z - 1), 'oak_log');
+  r = await panel.call('/worlds');
+  assert.equal(r.body.worlds.find((o) => o.id === 'sky').game.islands[0].name, 'Ilheu');
+  await a.close();
+});
+
+test('plots: ruas protegidas, /plot auto, dono, amigo e borda', async () => {
+  let r = await panel.call('/worlds', { method: 'POST', body: { id: 'plots', preset: 'plots' } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  await server.games.get('plots').ready;
+  const w = server.worlds.get('plots');
+  assert.equal(await w.getMod(-3, 54, -3), 'polished_andesite'); // cruzamento do spawn
+  assert.equal(await w.getMod(-1, 55, 5), 'smooth_stone_slab'); // borda de terreno livre
+  const a = new Client();
+  const b = new Client();
+  await a.join('Dono');
+  await b.join('Vizinho');
+  for (const c of [a, b]) c.send({ t: 'chat', m: '/world plots' });
+  const wa = await a.switched();
+  await b.switched();
+  assert.deepEqual(wa.spawn, [-2.5, 55, -2.5]);
+  a.send({ t: 'move', p: [-2.5, 55, -2.5], r: [0, 0], f: 0 });
+  a.send({ t: 'block', x: -3, y: 55, z: -1, b: 'stone' });
+  assert.match((await a.wait('block_reject')).why, /rua/);
+  a.send({ t: 'block', x: 1, y: 55, z: 1, b: 'stone' });
+  assert.match((await a.wait('block_reject')).why, /livre/);
+  a.send({ t: 'chat', m: '/plot auto' });
+  const tp = await a.wait('teleport', () => true, 4000);
+  assert.deepEqual(tp.p, [16, 55, -2.5]);
+  assert.equal(await w.getMod(-1, 55, 5), 'bricks_slab'); // borda virou de terreno com dono
+  assert.equal(await w.getMod(4, 55, 4), 'oak_log'); // árvore inicial
+  a.send({ t: 'move', p: tp.p, r: [0, 0], f: 0 });
+  a.send({ t: 'block', x: 16, y: 55, z: 2, b: 'stone' });
+  server.byName.get('vizinho').teleport([16, 55, -3.5]); // de longe, o servidor recusaria pelo alcance
+  b.send({ t: 'block', x: 17, y: 55, z: 2, b: 'stone' });
+  assert.match((await b.wait('block_reject')).why, /Dono/);
+  assert.equal(await w.getMod(16, 55, 2), 'stone');
+  await new Promise((res) => setTimeout(res, 1100)); // passa a janela de 1 s depois do teleporte
+  a.send({ t: 'move', p: [16, 55, 5], r: [0, 0], f: 0 }); // /plot add vale para o terreno onde está
+  a.send({ t: 'chat', m: '/plot add vizinho' });
+  await a.wait('chat', (m) => /vizinho pode construir/.test(m.m));
+  b.send({ t: 'block', x: 17, y: 55, z: 2, b: 'stone' });
+  await new Promise((res) => setTimeout(res, 150));
+  assert.equal(await w.getMod(17, 55, 2), 'stone');
+  await a.close();
+  await b.close();
 });
