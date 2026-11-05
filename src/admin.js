@@ -21,6 +21,10 @@ import { presetList } from './presets.js';
 import { PLAYER_NAME_RE } from './constants.js';
 import { WORLD_ID_RE } from './worlds.js';
 
+// Versão da API do painel: sobe junto com o panel/app.js. Se o processo do servidor for mais antigo
+// que os arquivos do painel (não reiniciou depois de atualizar), o painel avisa.
+export const PANEL_API = 7;
+
 const PANEL_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'panel');
 const SESSION_MS = 12 * 60 * 60 * 1000;
 const LOGIN_WINDOW_MS = 60_000;
@@ -149,7 +153,7 @@ export class AdminPanel {
     const route = url.pathname.slice('/api/admin'.length) || '/';
     const m = req.method;
 
-    if (route === '/info' && m === 'GET') return json(res, 200, { enabled: this.enabled, authed: this.enabled && this._authed(req), name: server.cfg.serverName });
+    if (route === '/info' && m === 'GET') return json(res, 200, { enabled: this.enabled, authed: this.enabled && this._authed(req), name: server.cfg.serverName, api: PANEL_API });
     if (!this.enabled) throw new HttpError(503, 'Painel desligado: defina a senha em ADMIN_PASSWORD (ou admin.password no config.json) e reinicie.');
     if (m !== 'GET' && req.headers['x-voxelion-admin'] !== '1') throw new HttpError(403, 'Cabeçalho do painel ausente.');
 
@@ -328,7 +332,7 @@ export class AdminPanel {
         return json(res, 200, { ok: true });
       }
     }
-    throw new HttpError(404, 'Rota não encontrada.');
+    throw new HttpError(404, 'Rota não encontrada. O servidor pode estar rodando uma versão antiga: reinicie-o (ou faça o deploy de novo) depois de atualizar.');
   }
 
   // -------------------------------------------------------------------------

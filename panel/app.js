@@ -114,6 +114,7 @@ for (const b of document.querySelectorAll('.side button[data-tab]')) {
 // Dados
 // ---------------------------------------------------------------------------
 
+const PANEL_API = 7; // igual ao PANEL_API de src/admin.js
 const state = { overview: null, worlds: [], presets: [], settings: null, players: null, lists: null, defaultWorld: '' };
 
 async function refresh() {
@@ -785,6 +786,13 @@ async function start() {
 
 (async () => {
   const info = await fetch('/api/admin/info').then((r) => r.json());
+  // os arquivos do painel são lidos do disco a cada acesso; o servidor só muda ao reiniciar
+  if (info.api !== PANEL_API) {
+    const bar = h('div', { class: 'outdated' },
+      '⚠ O servidor está rodando uma versão mais antiga que este painel: algumas opções (como restaurar a configuração) vão falhar com "Rota não encontrada". ',
+      'Reinicie o servidor (npm start / systemctl restart voxelion) ou faça o deploy de novo.');
+    document.body.prepend(bar);
+  }
   $('#login-server').textContent = info.name;
   if (!info.enabled) return $('#disabled').classList.remove('hidden');
   if (info.authed) start();
