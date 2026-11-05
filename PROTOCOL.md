@@ -23,14 +23,12 @@ Cliente → servidor (primeira mensagem, até 10 s após conectar):
 { "t": "hello", "proto": 1, "version": "1.1.0", "name": "Kairo", "token": "...", "password": "...", "account": "..." }
 ```
 
-- `account`: senha da conta (o campo *Senha da conta* da lista de servidores). Certa: entra direto e
-  o `welcome` traz um token novo. Errada: `kick`. Num nome sem senha, cria a conta com ela.
-- **Senha obrigatória** (padrão no servidor): sem `account`, o login cai na **sala de espera**: chega
-  um `welcome` normal (mundo de entrada, `you.data` vazio, sem token, `players` vazio) e mensagens de
-  chat pedindo a senha. O jogador digita a senha no chat (texto puro; nome novo digita duas vezes)
-  ou usa `/registrar <senha> <senha>` / `/login <senha>`. Até lá só `chat`, `move`,
-  `want` e `ping` valem (`block`/`paint` voltam como `*_reject`). Com a senha certa chega um `world`
-  com o inventário e a posição de verdade (e `token`); responda `ready` como numa troca de mundo.
+- `account`: senha da conta (quem criou com `/conta criar`). Com ela o login vale mesmo sem o token
+  deste computador, e o `welcome` traz um token novo. Um nome com conta não entra sem token nem senha.
+- `register: true` (opcional, aba "Criar conta" da tela de login): cria a conta com a senha de
+  `account` (6 a 64 caracteres) já na entrada. Recusado (`kick`) se o nome já tiver conta, se a
+  senha for inválida, se o banco de dados estiver desligado ou se o nome estiver reservado por
+  outro computador (token).
 
 - `version` = `Game.game_version()`. Com `strictVersion`, maior.menor tem de ser igual à do servidor.
 - `token`: omitido no primeiro login no servidor. Não há contas: o primeiro login **reserva o nome**
@@ -96,9 +94,10 @@ Se o login falhar, chega `{ "t": "kick", "reason": "..." }` e a conexão fecha.
 | `leave` | `id` | alguém saiu |
 | `teleport` | `p: [x,y,z]`, `r?`, `ground?` | o servidor moveu você (comando `/tp` ou correção de velocidade). `ground: true`: o servidor não sabe a altura do terreno; ponha o jogador no chão da coluna x, z quando o chunk carregar (a primeira posição perto dela é aceita com qualquer altura) |
 | `chat` | `m`, `from?`, `id?`, `sys?`, `private?`, `fmt?`, `mc?` | `sys: true` = mensagem do sistema. `fmt`: o nome com patente/emblema/título/cor em códigos `&x`; `mc`: cor da mensagem (`#rrggbb`) |
-| `time` | `v: 0..1` | hora do dia (a cada 10 s e após `/time`). Igual a `time_of_day` do jogo |
+| `time` | `v: 0..1`, `lock?` | hora do dia (a cada 10 s e após `/time`). Igual a `time_of_day` do jogo. `lock: true` = mundo "sempre dia": não avance a hora (o `world.time_locked` do welcome diz o mesmo) |
 | `op` | `v: bool` | ganhou/perdeu permissão de admin |
 | `world` | os mesmos campos do `welcome` (sem `token`) | o servidor levou você para outro mundo (portal, `/world`, painel, minigame). Recarregue a cena com esses dados e responda `ready` com o `epoch` |
+| `portals` | `l: [{min, max, axis, label, target, name, players}]` | portais do mundo para desenhar (também no `welcome`/`world` como `portals`). `axis`: `x` = moldura ao longo de x; `null` = descubra pela moldura. Chega de novo quando a contagem de jogadores muda |
 | `spawn` | `p: [x,y,z]` | o spawn do mundo mudou (`/setworldspawn`, ou o primeiro jogador num mundo de plots sem spawn) |
 | `menu` | `id, title, sub, back, coins, items: [{id, name, icon, color, desc, price, state, button}]` ou `close: true` | menu do servidor (loja, perfil, jogos). `state`: `buy`, `owned`, `equipped`, `locked`, `go` (abre outro menu) ou `info` (sem botão). `back`: o menu do botão Voltar |
 | `menu_msg` | `m` | aviso dentro do menu aberto (ex.: "Faltam 50 moedas.") |

@@ -25,6 +25,9 @@ async function writeAtomic(file, data) {
   await fsp.rename(tmp, file);
 }
 
+/** Hora fixa do "sempre dia": o meio-dia do jogo (o mesmo de /time set noon). */
+export const DAY_TIME = 0.25;
+
 export class World {
   constructor(dir, meta, log, id = path.basename(dir)) {
     this.id = id;
@@ -107,6 +110,7 @@ export class World {
       imported: !!m.imported,
       gen_version: m.gen_version ?? 1,
       game_version: m.game_version ?? '',
+      time_locked: this.alwaysDay, // o jogo não avança a hora sozinho
     };
     for (const k of ['tutorial', 'tutorial_map', 'start_flying', 'rain_cycle', 'snow_cycle']) {
       if (k in m) out[k] = m[k];
@@ -296,7 +300,16 @@ export class World {
   // Tempo e salvamento
   // ---------------------------------------------------------------------------
 
+  /** "Sempre dia" (painel): a hora fica parada no meio-dia. */
+  get alwaysDay() {
+    return !!this.settings.alwaysDay;
+  }
+
   tick(dt, dayMinutes) {
+    if (this.alwaysDay) {
+      this.time = DAY_TIME;
+      return;
+    }
     this.time = (this.time + dt / (dayMinutes * 60)) % 1;
   }
 

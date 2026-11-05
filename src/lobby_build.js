@@ -279,7 +279,7 @@ async function portalFrame(w, cx, cz, target, label) {
     await w.setBlock(cx + i, FLOOR, cz, Math.abs(i) < 2 ? 'amethyst_block' : 'obsidian');
   }
   await w.setBlock(cx, FLOOR + 7, cz, 'glowstone');
-  return { label, target, min: [cx - 1, FLOOR + 1, cz - 1], max: [cx + 1, FLOOR + 4, cz + 1] };
+  return { label, target, axis: 'x', min: [cx - 1, FLOOR + 1, cz - 1], max: [cx + 1, FLOOR + 4, cz + 1] };
 }
 
 export const LOBBY_BLOCKS = [

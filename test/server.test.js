@@ -21,7 +21,6 @@ function makeConfig(extra = {}) {
     autosaveSeconds: 3600,
     motd: '',
     admin: { password: 'segredo-de-teste' },
-    auth: { required: false }, // estes testes usam o modo do token; a senha obrigatória está em auth.test.js
     ...extra,
   });
 }
@@ -218,4 +217,29 @@ test('tudo persiste depois de reiniciar o servidor', async () => {
   assert.ok(ch.pal.includes('gold_block'));
   assert.ok(ch.pal.includes('stone')); // do teste anterior
   await again.close();
+});
+
+test('tela de registro: cria conta com senha na entrada e o login com a senha vale em outro computador', async () => {
+  if (!server.accounts.enabled) return; // sem SQLite neste ambiente
+  const a = new Client(server.port);
+  const w = await a.join('Registro1', { register: true, account: 'senha123' });
+  assert.ok(w.token);
+  await a.close();
+  assert.ok(server.accounts.get('Registro1').hasPassword);
+  // outro computador (sem token) entra com a senha
+  const b = new Client(server.port);
+  await b.join('Registro1', { account: 'senha123' });
+  await b.close();
+  // registrar de novo o mesmo nome é recusado
+  const c = new Client(server.port);
+  await c.open;
+  c.send({ t: 'hello', proto: PROTOCOL_VERSION, version: '1.1.0', name: 'Registro1', register: true, account: 'outra123' });
+  const k = await c.wait('kick');
+  assert.match(k.reason, /já tem conta/);
+  // senha curta é recusada
+  const d = new Client(server.port);
+  await d.open;
+  d.send({ t: 'hello', proto: PROTOCOL_VERSION, version: '1.1.0', name: 'Registro2', register: true, account: '123' });
+  const k2 = await d.wait('kick');
+  assert.match(k2.reason, /6 caracteres/);
 });

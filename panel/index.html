@@ -34,18 +34,13 @@
   <div id="app" class="app hidden">
     <nav class="side">
       <div class="brand"><img class="brand-logo" src="/admin/logo.png" alt="Voxelion"><span id="server-name">Voxelion</span></div>
-      <div class="nav-group">Geral</div>
       <button data-tab="overview" class="active">Visão geral</button>
-      <button data-tab="console">Console</button>
-      <div class="nav-group">Jogadores</div>
-      <button data-tab="players">Jogadores e contas</button>
-      <button data-tab="moderation">Moderação</button>
-      <div class="nav-group">Mundos e jogos</div>
+      <button data-tab="players">Jogadores</button>
       <button data-tab="worlds">Mundos</button>
       <button data-tab="minigames">Minigames</button>
-      <div class="nav-group">Sistema</div>
+      <button data-tab="moderation">Moderação</button>
+      <button data-tab="console">Console</button>
       <button data-tab="settings">Configurações</button>
-      <button data-tab="backup">Backup e exportação</button>
       <div class="grow"></div>
       <button id="logout" class="ghost">Sair</button>
     </nav>
@@ -66,7 +61,6 @@
         <pre id="cmd-out" class="cmd-out"></pre>
       </section>
       <section id="tab-settings" class="hidden"></section>
-      <section id="tab-backup" class="hidden"></section>
     </main>
   </div>
   <script src="/admin/app.js" type="module"></script>

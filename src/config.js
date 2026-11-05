@@ -20,17 +20,6 @@ export const DEFAULTS = {
   worldsDir: './worlds', // um mundo por pasta, no formato do jogo
   defaultWorld: '', // onde os jogadores entram; vazio = "lobby" se existir, senão o primeiro
 
-  // Contas dos jogadores. required: todo nome precisa de senha. Quem entra fica numa sala de espera
-  // (vê o lobby, mas não anda, não constrói nem fala) até digitar /registrar <senha> <senha> (nome
-  // novo) ou /login <senha>. O campo "Senha da conta" da lista de servidores faz o mesmo sozinho.
-  // false = como antes: o nome fica preso ao token do primeiro computador e a senha é opcional.
-  auth: {
-    required: true,
-    loginTimeoutSec: 120, // sem entrar nesse tempo, é desconectado
-    maxAttempts: 5, // senhas erradas seguidas (por nome e IP) antes de bloquear
-    lockMinutes: 5,
-  },
-
   admin: {
     password: '', // vazio = painel desligado (também via ADMIN_PASSWORD)
     maxUploadMB: 200,
@@ -110,7 +99,6 @@ const ENV_KEYS = {
   WORLD_TYPE: ['world.type', Number],
   OPS: ['_ops', (v) => v.split(',').map((s) => s.trim()).filter(Boolean)],
   ADMIN_PASSWORD: ['admin.password', String],
-  REQUIRE_ACCOUNT: ['auth.required', (v) => !/^(false|0|no|nao|não)$/i.test(v)],
   DEFAULT_WORLD: ['defaultWorld', String],
   BACKUP_HOURS: ['backups.everyHours', Number],
   BACKUP_KEEP: ['backups.keep', Number],

@@ -14,9 +14,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { saveSettings } from './config.js';
 import { runCommand } from './commands.js';
-import { PARTS, exportConfig, importConfig, inspectConfig } from './config_export.js';
+import { exportConfig, importConfig } from './config_export.js';
 import { HUD_DEFAULTS, cleanHud } from './hud.js';
-import { MINIGAMES, catalog, gameOptions, hiddenConfig } from './minigames/index.js';
+import { MINIGAMES, hiddenConfig } from './minigames/index.js';
 import { presetList } from './presets.js';
 import { PLAYER_NAME_RE } from './constants.js';
 import { WORLD_ID_RE } from './worlds.js';
@@ -247,7 +247,7 @@ export class AdminPanel {
     }
 
     // ---------------------------------------------------------------- mundos
-    if (route === '/presets' && m === 'GET') return json(res, 200, { presets: presetList(), minigames: Object.keys(MINIGAMES), catalog: catalog() });
+    if (route === '/presets' && m === 'GET') return json(res, 200, { presets: presetList(), minigames: Object.keys(MINIGAMES) });
     if (route === '/worlds' && m === 'GET') return json(res, 200, { worlds: await this._worlds(), default: server.worlds.default().id });
     if (route === '/worlds' && m === 'POST') {
       const b = await readJson(req);
@@ -260,33 +260,17 @@ export class AdminPanel {
       return json(res, 200, { id: w.id });
     }
     // ---------------------------------------------------------------- exportar / restaurar configuração
-    if (route === '/config/parts' && m === 'GET') return json(res, 200, { parts: PARTS, worlds: server.worlds.list().map((w) => ({ id: w.id, name: w.meta.name, minigame: w.settings.minigame?.type ?? null })) });
     if (route === '/config/export' && m === 'GET') {
-      // ?parts=settings,lists,worlds,blocks,accounts&only=lobby,build (o formato antigo ?worlds=1&accounts=1 continua valendo)
-      const list = (k) => (url.searchParams.get(k) ?? '').split(',').map((v) => v.trim()).filter(Boolean);
-      const opts = url.searchParams.has('parts')
-        ? { parts: list('parts'), worldIds: list('only') }
-        : { worlds: url.searchParams.get('worlds') === '1', accounts: url.searchParams.get('accounts') === '1' };
-      const zip = await exportConfig(server, opts);
+      const zip = await exportConfig(server, { worlds: url.searchParams.get('worlds') === '1', accounts: url.searchParams.get('accounts') === '1' });
       const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
       server.log.info('Painel: configuração exportada');
       res.writeHead(200, { 'content-type': 'application/zip', 'content-disposition': `attachment; filename="voxelion-config-${stamp}.zip"`, 'content-length': zip.length });
       return res.end(zip);
     }
-    if (route === '/config/inspect' && m === 'POST') {
-      const buf = await readBody(req, (server.cfg.admin.maxUploadMB ?? 200) * 1024 * 1024);
-      try {
-        return json(res, 200, inspectConfig(server, buf));
-      } catch (err) {
-        throw new HttpError(400, err.message);
-      }
-    }
     if (route === '/config/import' && m === 'POST') {
       const buf = await readBody(req, (server.cfg.admin.maxUploadMB ?? 200) * 1024 * 1024);
-      const list = (k) => (url.searchParams.get(k) ?? '').split(',').map((v) => v.trim()).filter(Boolean);
-      const opts = url.searchParams.has('parts') ? { parts: list('parts'), worldIds: list('only') } : {};
       try {
-        return json(res, 200, await importConfig(server, buf, opts));
+        return json(res, 200, await importConfig(server, buf));
       } catch (err) {
         throw new HttpError(400, err.message);
       }
@@ -367,7 +351,6 @@ export class AdminPanel {
         port: server.cfg.minecraft.port,
         error: server.mc ? (server.mc.error ?? null) : 'ainda não implementado',
       },
-      database: { ...server.accounts.status(), passwordRequired: server.authRequired, waiting: server.limboByName.size },
       online: this._online(),
       storage: { ...server.storage, backupsDir: server.backups?.dir, lastBackup: server.backups?.last ?? null },
     };
@@ -416,13 +399,13 @@ export class AdminPanel {
         terrain: w.meta.terrain_enabled !== false,
         imported: !!w.meta.imported,
         protected: !!w.settings.protected,
+        alwaysDay: !!w.settings.alwaysDay,
         voidY: w.settings.voidY ?? null,
         spawn: w.spawnPoint(),
         portals: w.settings.portals ?? [],
         minigame: w.settings.minigame?.type ?? null,
         game: game ? game.status() : null,
         gameConfig: w.settings.minigame ? this._gameConfig(w.settings.minigame) : null,
-        gameOptions: w.settings.minigame ? gameOptions(w.settings.minigame.type) : null,
         players: server.playersIn(w).map((s) => s.name),
         disk: await w.diskUsage(),
       });
@@ -443,6 +426,11 @@ export class AdminPanel {
       w.meta.mode = Number(b.mode) === 1 ? 1 : 0;
     }
     if (b.protected !== undefined) w.settings.protected = !!b.protected;
+    if (b.alwaysDay !== undefined) {
+      w.settings.alwaysDay = !!b.alwaysDay;
+      w.tick(0, server.cfg.dayMinutes);
+      server.broadcastWorld(w, { t: 'time', v: w.time, lock: w.alwaysDay });
+    }
     if (b.voidY !== undefined) {
       if (b.voidY === null || b.voidY === '') delete w.settings.voidY;
       else w.settings.voidY = Number(b.voidY);
@@ -459,8 +447,10 @@ export class AdminPanel {
         const min = box(pt.min);
         const max = box(pt.max);
         if (!min || !max) throw new HttpError(400, 'Portal: min e max precisam de x, y e z.');
-        return { label: String(pt.label ?? '').slice(0, 40), target: String(pt.target ?? ''), min: min.map((v, i) => Math.min(v, max[i])), max: max.map((v, i) => Math.max(v, min[i])) };
+        const axis = pt.axis === 'x' || pt.axis === 'z' ? pt.axis : undefined;
+        return { label: String(pt.label ?? '').slice(0, 40), target: String(pt.target ?? ''), min: min.map((v, i) => Math.min(v, max[i])), max: max.map((v, i) => Math.max(v, min[i])), axis };
       });
+      server.sendPortals(w);
     }
     let restart = false;
     if (b.minigame !== undefined) {
