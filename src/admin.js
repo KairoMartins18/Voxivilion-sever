@@ -16,7 +16,7 @@ import { saveSettings } from './config.js';
 import { runCommand } from './commands.js';
 import { exportConfig, importConfig } from './config_export.js';
 import { HUD_DEFAULTS, cleanHud } from './hud.js';
-import { MINIGAMES, hiddenConfig } from './minigames/index.js';
+import { MINIGAMES, catalog, gameLabel, gameOptions, hiddenConfig } from './minigames/index.js';
 import { presetList } from './presets.js';
 import { PLAYER_NAME_RE } from './constants.js';
 import { WORLD_ID_RE } from './worlds.js';
@@ -251,7 +251,44 @@ export class AdminPanel {
     }
 
     // ---------------------------------------------------------------- mundos
-    if (route === '/presets' && m === 'GET') return json(res, 200, { presets: presetList(), minigames: Object.keys(MINIGAMES) });
+    if (route === '/presets' && m === 'GET') return json(res, 200, { presets: presetList(), minigames: Object.keys(MINIGAMES), catalog: catalog() });
+    // ---------------------------------------------------------------- música
+    if (route === '/music' && m === 'GET') return json(res, 200, this._music());
+    if (route === '/music/settings' && m === 'PUT') {
+      const b = await readJson(req);
+      server.cfg.music = { ...server.cfg.music };
+      if (b.enabled !== undefined) server.cfg.music.enabled = !!b.enabled;
+      if (b.volume !== undefined) server.cfg.music.volume = Math.max(0, Math.min(1, Number(b.volume) || 0));
+      saveSettings(server.cfg);
+      server.music.broadcastAll();
+      return json(res, 200, this._music());
+    }
+    if (route === '/music/upload' && m === 'POST') {
+      const buf = await readBody(req, ((server.cfg.music?.maxUploadMB ?? 25) + 1) * 1024 * 1024);
+      try {
+        const t = await server.music.upload(url.searchParams.get('title') ?? '', buf);
+        return json(res, 200, { id: t.id, ...this._music() });
+      } catch (err) {
+        throw new HttpError(400, err.message);
+      }
+    }
+    mm = route.match(/^\/music\/world\/([a-z0-9_-]{1,32})$/);
+    if (mm && m === 'PUT') {
+      const w = server.worlds.get(mm[1]);
+      if (!w) throw new HttpError(404, 'Mundo não existe.');
+      server.music.setWorld(w, await readJson(req));
+      await w.save();
+      return json(res, 200, this._music());
+    }
+    mm = route.match(/^\/music\/track\/([a-z0-9_-]{1,40})$/);
+    if (mm && m === 'DELETE') {
+      try {
+        await server.music.remove(mm[1]);
+      } catch (err) {
+        throw new HttpError(400, err.message);
+      }
+      return json(res, 200, this._music());
+    }
     if (route === '/worlds' && m === 'GET') return json(res, 200, { worlds: await this._worlds(), default: server.worlds.default().id });
     if (route === '/worlds' && m === 'POST') {
       const b = await readJson(req);
@@ -389,6 +426,18 @@ export class AdminPanel {
     }));
   }
 
+  _music() {
+    const { server } = this;
+    const mu = server.music;
+    return {
+      enabled: mu.enabled,
+      volume: server.cfg.music?.volume ?? 0.6,
+      maxUploadMB: server.cfg.music?.maxUploadMB ?? 25,
+      tracks: mu.list().map(({ id, title, url, loop, builtin, bytes }) => ({ id, title, url, loop, builtin, bytes })),
+      worlds: server.worlds.list().map((w) => ({ id: w.id, name: w.meta.name, music: mu.worldMusic(w), players: server.playersIn(w).length })),
+    };
+  }
+
   async _worlds() {
     const { server } = this;
     const out = [];
@@ -408,6 +457,8 @@ export class AdminPanel {
         spawn: w.spawnPoint(),
         portals: w.settings.portals ?? [],
         minigame: w.settings.minigame?.type ?? null,
+        gameLabel: gameLabel(w.settings.minigame?.type),
+        gameOptions: w.settings.minigame ? gameOptions(w.settings.minigame.type) : null,
         game: game ? game.status() : null,
         gameConfig: w.settings.minigame ? this._gameConfig(w.settings.minigame) : null,
         players: server.playersIn(w).map((s) => s.name),

@@ -203,7 +203,7 @@ function storageCard(st) {
 function worldTags(w) {
   return [
     w.id === state.defaultWorld ? h('span', { class: 'tag on' }, 'entrada') : null,
-    w.minigame ? h('span', { class: 'tag accent' }, GAME_LABEL[w.minigame] ?? w.minigame) : null,
+    w.minigame ? h('span', { class: 'tag accent' }, w.gameLabel ?? GAME_LABEL[w.minigame] ?? w.minigame) : null,
     w.protected ? h('span', { class: 'tag warn' }, 'protegido') : null,
     w.alwaysDay ? h('span', { class: 'tag' }, '☀ sempre dia') : null,
     h('span', { class: 'tag' }, MODES[w.mode] ?? '?'),
@@ -456,6 +456,19 @@ function renderMinigames() {
       h('p', { class: 'muted' }, 'Cada um cria um mundo com o mapa e as regras do jogo. Ligue um portal no lobby para ele (aba Mundos).'),
       h('div', { class: 'row' }, quick('build_battle', uniqueId('build'), 'Build Battle'), quick('oneblock', uniqueId('oneblock'), 'OneBlock'), quick('skyblock', uniqueId('skyblock'), 'Skyblock'), quick('plots', uniqueId('survival'), 'Sobrevivência com plots'), quick('lobby', uniqueId('lobby'), 'Lobby grande'), quick('city', uniqueId('cidade'), 'Cidade')),
     ),
+    h('div', { class: 'card' },
+      h('h3', {}, `Jogos de partida (${state.presets.filter((p) => p.arena).length})`),
+      h('p', { class: 'muted' }, 'Partidas rápidas com sala de espera, contagem, arena que se refaz a cada partida, pódio e moedas. Cada um cria o seu mundo e ganha sozinho um portal livre no lobby grande.'),
+      h('div', { class: 'party-grid' }, state.presets.filter((p) => p.arena).map((p) => {
+        const c = (state.catalog ?? []).find((x) => x.type === p.id) ?? {};
+        const n = games.filter((w) => w.minigame === p.id).length;
+        return h('div', { class: 'party-tile', style: `--c:${c.color ?? '#8b6cff'}` },
+          h('span', { class: 'pt-icon' }, c.icon ?? '◆'),
+          h('div', {}, h('b', {}, p.label), h('div', { class: 'muted' }, p.description), n ? h('span', { class: 'tag on' }, `${n} criado(s)`) : null),
+          h('button', { class: 'small primary', onclick: () => act(() => api('/worlds', { method: 'POST', body: { id: uniqueId(p.id), preset: p.id } }), `${p.label} criado`) }, n ? 'Criar outro' : 'Criar'),
+        );
+      })),
+    ),
     games.length ? null : h('p', { class: 'muted' }, 'Nenhum mundo com minigame ainda.'),
     h('div', { class: 'grid2' }, games.map((w) => gameCard(w, keepOpen))),
   );
@@ -504,13 +517,13 @@ function gameCard(w, keepOpen) {
   const cfg = w.gameConfig ?? {};
   const fields = Object.entries(cfg).map(([k, v]) =>
     Array.isArray(v)
-      ? h('label', { style: 'grid-column:1/-1' }, labelOf(k), h('textarea', { 'data-g': k }, v.join('\n')))
+      ? h('label', { style: 'grid-column:1/-1' }, labelOf(k, w), h('textarea', { 'data-g': k }, v.join('\n')))
       : typeof v === 'boolean'
-        ? h('label', {}, labelOf(k), h('select', { 'data-g': k }, h('option', { value: 'true', selected: v }, 'Sim'), h('option', { value: 'false', selected: !v }, 'Não')))
-        : h('label', {}, labelOf(k), h('input', { type: typeof v === 'number' ? 'number' : 'text', value: v, 'data-g': k })),
+        ? h('label', {}, labelOf(k, w), h('select', { 'data-g': k }, h('option', { value: 'true', selected: v }, 'Sim'), h('option', { value: 'false', selected: !v }, 'Não')))
+        : h('label', {}, labelOf(k, w), h('input', { type: typeof v === 'number' ? 'number' : 'text', value: v, 'data-g': k })),
   );
   card.append(
-    h('div', { class: 'world-head' }, h('div', {}, h('h3', {}, w.name), h('div', { class: 'muted' }, `${GAME_LABEL[w.minigame]} · ${w.id}`)), h('div', {}, `${w.players.length} jogando`)),
+    h('div', { class: 'world-head' }, h('div', {}, h('h3', {}, w.name), h('div', { class: 'muted' }, `${w.gameLabel ?? GAME_LABEL[w.minigame] ?? w.minigame} · ${w.id}`)), h('div', {}, `${w.players.length} jogando`)),
     ...info,
     h('div', { class: 'row' },
       w.minigame === 'build_battle' ? h('button', { class: 'small primary', onclick: () => act(() => api(`/worlds/${w.id}/game`, { method: 'POST', body: { action: 'start' } }), 'Rodada iniciada') }, 'Começar agora') : null,
@@ -538,7 +551,7 @@ const LABELS = {
   blocksPerLevel: 'Blocos por nível da ilha', maxPlots: 'Terrenos por jogador', prebuild: 'Ruas prontas em volta do spawn (terrenos)',
   starterTree: 'Árvore em terreno novo', roadBlock: 'Bloco da rua', borderBlock: 'Borda de terreno livre', claimedBorderBlock: 'Borda de terreno com dono',
 };
-const labelOf = (k) => LABELS[k] ?? k;
+const labelOf = (k, w) => w?.gameOptions?.[k]?.label ?? LABELS[k] ?? k;
 
 // ---------------------------------------------------------------------------
 // Moderação
@@ -604,6 +617,81 @@ $('#cmd-form').addEventListener('submit', async (e) => {
 // Configurações
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Música (cartão em Configurações). Fica montado entre as atualizações automáticas da aba, para a
+// prévia não parar de tocar; só é refeito depois de uma ação.
+// ---------------------------------------------------------------------------
+
+function musicCard() {
+  if (state.musicEl) return state.musicEl;
+  const box = h('div', { class: 'card' }, h('h3', {}, 'Música'), h('p', { class: 'muted' }, 'Carregando...'));
+  state.musicEl = box;
+  api('/music').then((m) => drawMusic(box, m)).catch((e) => box.replaceChildren(h('h3', {}, 'Música'), h('p', {}, e.message)));
+  return box;
+}
+
+function drawMusic(box, m) {
+  const redo = (p, msg) => act(async () => drawMusic(box, await p()), msg);
+  const on = h('input', { type: 'checkbox', checked: m.enabled });
+  const vol = h('input', { type: 'range', min: 0, max: 1, step: 0.05, value: m.volume });
+  const title = h('input', { placeholder: 'Nome da música' });
+  const file = h('input', { type: 'file', accept: '.ogg,.mp3,.wav,audio/*' });
+  const send = h('button', { class: 'primary' }, 'Enviar');
+  send.addEventListener('click', () => {
+    const f = file.files[0];
+    if (!f) return toast('Escolha um arquivo .ogg, .mp3 ou .wav.', true);
+    if (f.size > m.maxUploadMB * 1024 * 1024) return toast(`Arquivo grande demais (máximo ${m.maxUploadMB} MB).`, true);
+    const t = title.value.trim() || f.name.replace(/\.[^.]+$/, '');
+    redo(() => api(`/music/upload?title=${encodeURIComponent(t)}`, { method: 'POST', raw: f }), `"${t}" enviada`);
+  });
+  const trackName = (id) => m.tracks.find((t) => t.id === id)?.title ?? id;
+  const loops = m.tracks.filter((t) => t.loop);
+  box.replaceChildren(
+    h('h3', {}, 'Música'),
+    h('p', { class: 'muted' }, 'O servidor guarda as músicas e diz ao jogo o que tocar em cada mundo (o jogo precisa ter o suporte à mensagem "music"; veja o PROTOCOL.md). Cada jogador desliga a dele com /musica off. As que vêm com o servidor são composições originais geradas por ele.'),
+    h('div', { class: 'row', style: 'flex-wrap:wrap' },
+      h('label', { class: 'check' }, on, 'Música ligada no servidor'),
+      h('label', { class: 'check' }, 'Volume padrão', vol),
+      h('button', { class: 'small primary', onclick: () => redo(() => api('/music/settings', { method: 'PUT', body: { enabled: on.checked, volume: Number(vol.value) } }), 'Música atualizada') }, 'Aplicar'),
+    ),
+    h('h4', {}, 'Trilhas'),
+    h('table', {},
+      h('tr', {}, h('th', {}, 'Música'), h('th', {}, 'Ouvir'), h('th', {}, ''), h('th', {}, '')),
+      m.tracks.map((t) => h('tr', {},
+        h('td', {}, t.title, h('div', { class: 'muted' }, `${t.id} · ${t.builtin ? 'vem com o servidor' : 'enviada'} · ${t.loop ? 'em loop' : 'vinheta'} · ${fmtBytes(t.bytes)}`)),
+        h('td', {}, h('audio', { controls: true, preload: 'none', src: t.url, style: 'height:32px;max-width:260px' })),
+        h('td', {}, t.builtin ? null : h('button', { class: 'small danger', onclick: () => confirm(`Apagar "${t.title}"?`) && redo(() => api(`/music/track/${t.id}`, { method: 'DELETE' }), 'Música apagada') }, 'Apagar')),
+        h('td', {}),
+      )),
+    ),
+    h('div', { class: 'form', style: 'margin-top:12px' }, h('label', {}, 'Nome', title), h('label', {}, `Arquivo (.ogg recomendado, até ${m.maxUploadMB} MB)`, file), send),
+    h('h4', {}, 'Música de cada mundo'),
+    h('table', {},
+      h('tr', {}, h('th', {}, 'Mundo'), h('th', {}, 'Toca'), h('th', {}, 'Volume'), h('th', {}, '')),
+      m.worlds.map((w) => {
+        const cur = w.music.off ? 'off' : w.music.custom ? w.music.playlist[0] : '';
+        const sel = h('select', {},
+          h('option', { value: '', selected: cur === '' }, `Padrão do tipo de mundo (${w.music.custom || w.music.off ? '...' : w.music.playlist.map(trackName).join(' + ')})`),
+          h('option', { value: 'off', selected: cur === 'off' }, 'Sem música'),
+          loops.map((t) => h('option', { value: t.id, selected: cur === t.id }, t.title)),
+          h('option', { value: '*', selected: false }, 'Todas em sequência (embaralhado)'),
+        );
+        const wv = h('input', { type: 'number', min: 0, max: 1, step: 0.05, value: w.music.volume ?? m.volume, style: 'width:80px' });
+        return h('tr', {},
+          h('td', {}, w.name, h('div', { class: 'muted' }, `${w.id} · ${w.players} agora`)),
+          h('td', {}, sel),
+          h('td', {}, wv),
+          h('td', {}, h('button', { class: 'small', onclick: () => {
+            const v = sel.value;
+            const body = v === 'off' ? { off: true } : v === '' ? { playlist: null } : v === '*' ? { playlist: loops.map((t) => t.id), shuffle: true, volume: Number(wv.value) } : { playlist: [v], volume: Number(wv.value) };
+            redo(() => api(`/music/world/${w.id}`, { method: 'PUT', body }), `Música de "${w.name}" salva`);
+          } }, 'Salvar')),
+        );
+      }),
+    ),
+  );
+}
+
 function renderSettings() {
   if (typing()) return;
   const s = state.settings;
@@ -639,7 +727,7 @@ function renderSettings() {
     ),
     h('p', {}, 'Estado: ', mc.enabled ? (mc.running ? h('span', { class: 'tag on' }, `ouvindo na porta ${mc.port}`) : h('span', { class: 'tag warn' }, mc.error ?? 'não iniciou')) : h('span', { class: 'tag' }, 'desligado'), mc.version ? ` · Minecraft ${mc.version}` : ''),
   );
-  $('#tab-settings').replaceChildren(h('h2', {}, 'Configurações'), card, configCard(), databaseCard(), hudCard(s), mcCard);
+  $('#tab-settings').replaceChildren(h('h2', {}, 'Configurações'), card, configCard(), databaseCard(), musicCard(), hudCard(s), mcCard);
 }
 
 /** Exportar a configuração num .zip e restaurar a partir dele. */
@@ -778,7 +866,9 @@ async function start() {
   $('#app').classList.remove('hidden');
   if (started) return refresh();
   started = true;
-  state.presets = (await api('/presets')).presets;
+  const pr = await api('/presets');
+  state.presets = pr.presets;
+  state.catalog = pr.catalog;
   startLogs();
   await refresh();
   setInterval(refresh, 4000);

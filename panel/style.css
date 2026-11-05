@@ -113,3 +113,10 @@ details[open] summary { margin-bottom: 10px; }
 @media (max-width: 800px) { .hud-layout { grid-template-columns: 1fr; } }
 
 .outdated { position: sticky; top: 0; z-index: 50; background: #5a1d24; color: #ffd9d9; border-bottom: 1px solid #ff6b6b; padding: 10px 16px; font-size: 14px; }
+
+/* jogos de partida (aba Minigames) */
+.party-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 10px; }
+.party-tile { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: start; background: var(--panel2); border: 1px solid var(--line); border-left: 3px solid var(--c); border-radius: 10px; padding: 10px; font-size: 13px; }
+.party-tile b { font-size: 14px; }
+.pt-icon { width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; font-size: 18px; color: var(--c); background: color-mix(in srgb, var(--c) 20%, transparent); }
+h4 { margin: 16px 0 8px; font-size: 14px; color: var(--muted); }

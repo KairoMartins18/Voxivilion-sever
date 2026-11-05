@@ -273,7 +273,7 @@ export async function buildLobby(w, { worlds = [] } = {}) {
 }
 
 /** Moldura de obsidiana com abertura de 3 x 4, virada para o sul (o jogador vem da praça). */
-async function portalFrame(w, cx, cz, target, label) {
+export async function portalFrame(w, cx, cz, target, label) {
   for (let i = -2; i <= 2; i++) {
     for (let y = FLOOR + 1; y <= FLOOR + 6; y++) if (Math.abs(i) === 2 || y === FLOOR + 6) await w.setBlock(cx + i, y, cz, 'obsidian');
     await w.setBlock(cx + i, FLOOR, cz, Math.abs(i) < 2 ? 'amethyst_block' : 'obsidian');

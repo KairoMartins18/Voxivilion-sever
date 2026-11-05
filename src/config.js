@@ -34,6 +34,14 @@ export const DEFAULTS = {
   // Placar lateral com o logo (o painel edita; veja src/hud.js)
   hud: {},
 
+  // Música: o servidor serve as trilhas (data/music) e diz ao jogo o que tocar em cada mundo.
+  // O painel muda (Configurações -> Música); volume de 0 a 1.
+  music: {
+    enabled: true,
+    volume: 0.6,
+    maxUploadMB: 25,
+  },
+
   // Backups .zip de cada mundo (src/persistence.js). dir vazio = "backups" ao lado de worldsDir
   // (na nuvem: /srv/backups, no mesmo volume). onStart: um backup a cada vez que o servidor sobe,
   // ou seja, a cada deploy, antes de a versão nova mexer nos mundos.
@@ -105,12 +113,12 @@ const ENV_KEYS = {
 };
 
 // O que o painel pode mudar em tempo de execução (gravado em data/settings.json, vale sobre tudo).
-export const RUNTIME_KEYS = ['serverName', 'motd', 'maxPlayers', 'password', 'whitelist', 'defaultWorld', 'minecraft', 'hud'];
+export const RUNTIME_KEYS = ['serverName', 'motd', 'maxPlayers', 'password', 'whitelist', 'defaultWorld', 'minecraft', 'hud', 'music'];
 
 export function applySettings(cfg, settings) {
   for (const k of RUNTIME_KEYS) {
     if (!(k in settings)) continue;
-    cfg[k] = k === 'minecraft' || k === 'hud' ? { ...cfg[k], ...settings[k] } : settings[k];
+    cfg[k] = k === 'minecraft' || k === 'hud' || k === 'music' ? { ...cfg[k], ...settings[k] } : settings[k];
   }
 }
 

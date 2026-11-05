@@ -193,6 +193,11 @@ export class ArenaGame extends Minigame {
 
   onMove(s) {
     if (!this.isAlive(s)) return;
+    // jogos de criativo onde voar estragaria (ex.: corrida da ponte): bit 0 de "f" = voando
+    if (this.info.noFly && s.flags & 1) {
+      s.system('Sem voar nesta partida!');
+      return s.teleport(this.respawnFor(s) ?? this.spectatorPoint());
+    }
     const fy = this.fallY();
     if (fy !== null && s.pos[1] < fy) return this.onFall(s);
     this.onPlayerMove?.(s);
@@ -393,6 +398,7 @@ export class ArenaGame extends Minigame {
       }
     });
     this.server.log.info(`${this.info.label} "${this.world.id}": venceu ${hasWinner ? win.name : '-'}`);
+    this.server.music?.jingle(this.world, hasWinner ? 'vitoria' : 'fim');
     this._go('ended', this.cfg.resultsSeconds);
   }
 

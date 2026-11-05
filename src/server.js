@@ -10,6 +10,8 @@ import { applySettings, loadSettings } from './config.js';
 import { BLOCK_NAME_RE, PLAYER_NAME_RE, PROTOCOL_VERSION, WORLD_HEIGHT, chunkOf, regionOf } from './constants.js';
 import { runCommand } from './commands.js';
 import { loadLists } from './lists.js';
+import { Music } from './music.js';
+import { PortalFx } from './portals.js';
 import { Accounts, validPassword } from './accounts.js';
 import { Economy } from './economy.js';
 import { HudManager } from './hud.js';
@@ -145,6 +147,8 @@ export class GameServer {
     this.games = new Map(); // id do mundo -> minigame rodando
     this.hudManager = new HudManager(this);
     this.economy = new Economy(this);
+    this.music = new Music(this);
+    this.portalFx = new PortalFx(this);
     this.startedAt = Date.now();
   }
 
@@ -162,6 +166,7 @@ export class GameServer {
     if (!cfg.backups.dir) cfg.backups.dir = path.join(path.dirname(cfg.worldsDir), 'backups');
     this.worlds = new WorldManager(cfg, this.log);
     await this.worlds.load();
+    await this.music.init();
     // contas e perfis no banco SQLite (data/voxelion.db); aberto antes do backup de início
     this.accounts = new Accounts(this, path.join(cfg.dataDir, 'voxelion.db')).open();
     this.backups = new Backups(this);
@@ -169,6 +174,7 @@ export class GameServer {
     if (cfg.backups.enabled && cfg.backups.onStart) await this.backups.run('ao iniciar');
     this.backups.start();
     for (const w of this.worlds.list()) this._attachGame(w);
+    await this.portalFx.relink();
     this.players = new PlayerStore(path.join(cfg.dataDir, 'players'), path.join(cfg.world.dir, 'players'));
     // contas e perfis no banco SQLite (data/voxelion.db): o perfil do banco vale sobre o arquivo
     this.players.onLoad = (rec) => {
@@ -276,6 +282,14 @@ export class GameServer {
         this.log.error(`Painel ${req.method} ${url.pathname}: ${err.stack ?? err}`);
         if (!res.headersSent) res.writeHead(500, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: 'Erro interno.' }));
+      });
+      return;
+    }
+    if ((req.method === 'GET' || req.method === 'HEAD') && (url.pathname === '/music' || url.pathname.startsWith('/music/'))) {
+      this.music.serve(req, res, url.pathname).catch((err) => {
+        this.log.error(`Música ${url.pathname}: ${err.message}`);
+        if (!res.headersSent) res.writeHead(500);
+        res.end();
       });
       return;
     }
@@ -593,6 +607,8 @@ export class GameServer {
     s.gameHud = null;
     this.hudManager.reset(s); // o cliente limpa o placar ao trocar de cena
     this._portalCounts(s);
+    this.portalFx.resync(w); // quem chega vê a animação inteira
+    this.music.sendTo(s); // a playlist deste mundo (o jogo toca; veja "music" no PROTOCOL.md)
     if (game) Promise.resolve(game.onJoin(s)).catch((e) => this.log.error(`Minigame ${w.id} (entrada de ${s.name}): ${e.stack ?? e}`));
   }
 
@@ -873,6 +889,7 @@ export class GameServer {
     for (const w of this.worlds.list()) w.tick(dt, this.cfg.dayMinutes);
     this.hudManager.tick(dt);
     this.economy.tick(dt);
+    this.portalFx.tick(dt);
     for (const g of this.games.values()) {
       try {
         g.tick?.(dt);
@@ -938,11 +955,13 @@ export class GameServer {
     this.games.get(w.id)?.stop();
     this.games.delete(w.id);
     await this.worlds.remove(id);
+    await this.portalFx.relink(); // o portal que levava para lá fica livre (e pega outro mundo, se houver)
   }
 
   async createWorld(id, opts) {
     const w = await this.worlds.create(id, opts);
     this._attachGame(w);
+    await this.portalFx.relink(); // o mundo novo ganha um portal livre no lobby
     return w;
   }
 
@@ -959,6 +978,7 @@ export class GameServer {
     }
     const w = await this.worlds.importZip(id, buf, { replace });
     this._attachGame(w);
+    await this.portalFx.relink();
     return w;
   }
 

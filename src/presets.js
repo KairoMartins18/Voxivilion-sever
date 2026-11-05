@@ -4,6 +4,7 @@
 // (test/fixtures/game-blocks.txt confere).
 
 import { LOBBY_BLOCKS, LOBBY_SPAWN, buildLobby } from './lobby_build.js';
+import { ARENA_BLOCKS, MINIGAMES, isArena } from './minigames/index.js';
 
 const FLOOR = 64;
 const SPAWN = [0.5, FLOOR + 1, 0.5];
@@ -232,6 +233,39 @@ export const PRESETS = {
   },
 };
 
+/**
+ * Sala de espera dos jogos de partida, em volta do spawn (0, 65, 0): piso com a cor do jogo, cerca
+ * de vidro baixa, postes de luz e uma passarela até a arena (em z = 60). A arena o jogo monta.
+ */
+async function waitingRoom(w, accent) {
+  await disc(w, 0, FLOOR, 0, 9, 'white_concrete');
+  await ring(w, 0, FLOOR, 0, 7, 9, accent);
+  await ring(w, 0, FLOOR + 1, 0, 8, 9, 'glass');
+  await w.setBlock(0, FLOOR, 0, 'sea_lantern');
+  for (const [x, z] of [[6, 0], [-6, 0], [0, 6], [0, -6]]) {
+    await w.fill(x, FLOOR + 1, z, x, FLOOR + 2, z, 'quartz_block');
+    await w.setBlock(x, FLOOR + 3, z, 'sea_lantern');
+  }
+  await w.fill(-1, FLOOR, 10, 1, FLOOR, 30, 'smooth_stone');
+}
+
+const ACCENTS = ['light_blue_concrete', 'lime_concrete', 'pink_concrete', 'orange_concrete', 'yellow_concrete', 'purple_concrete', 'cyan_concrete', 'red_concrete'];
+
+Object.entries(MINIGAMES).forEach(([type, G], i) => {
+  if (!isArena(G) || PRESETS[type]) return;
+  PRESETS[type] = {
+    label: G.info.label,
+    description: G.info.desc,
+    mode: G.info.mode ?? 0,
+    type: 1,
+    meta: VOID_META({ protected: true, voidY: 10, minigame: { type } }),
+    arena: true,
+    async build(w) {
+      await waitingRoom(w, ACCENTS[i % ACCENTS.length]);
+    },
+  };
+});
+
 /** Lista para o painel. */
 export function presetList() {
   return Object.entries(PRESETS).map(([id, p]) => ({
@@ -239,11 +273,13 @@ export function presetList() {
     label: p.label,
     description: p.description,
     minigame: p.meta?.server?.minigame?.type ?? null,
+    arena: !!p.arena,
   }));
 }
 
 /** Todos os nomes de bloco que os presets e minigames usam (o teste confere contra o jogo). */
 export const PRESET_BLOCKS = [
+  ...ARENA_BLOCKS, 'cyan_concrete', 'orange_concrete', 'yellow_concrete', 'purple_concrete', 'red_concrete', 'pink_concrete', 'lime_concrete', 'glass',
   'stone', 'smooth_stone', 'quartz_block', 'sea_lantern', 'stone_bricks', 'glowstone', 'obsidian',
   'amethyst_block', 'white_concrete', 'light_blue_concrete', 'light_gray_concrete', 'grass', 'oak_planks', 'air',
   // skyblock e plots
