@@ -14,9 +14,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { saveSettings } from './config.js';
 import { runCommand } from './commands.js';
-import { exportConfig, importConfig } from './config_export.js';
+import { PARTS, exportConfig, importConfig, inspectConfig } from './config_export.js';
 import { HUD_DEFAULTS, cleanHud } from './hud.js';
-import { MINIGAMES, hiddenConfig } from './minigames/index.js';
+import { MINIGAMES, catalog, gameOptions, hiddenConfig } from './minigames/index.js';
 import { presetList } from './presets.js';
 import { PLAYER_NAME_RE } from './constants.js';
 import { WORLD_ID_RE } from './worlds.js';
@@ -247,7 +247,7 @@ export class AdminPanel {
     }
 
     // ---------------------------------------------------------------- mundos
-    if (route === '/presets' && m === 'GET') return json(res, 200, { presets: presetList(), minigames: Object.keys(MINIGAMES) });
+    if (route === '/presets' && m === 'GET') return json(res, 200, { presets: presetList(), minigames: Object.keys(MINIGAMES), catalog: catalog() });
     if (route === '/worlds' && m === 'GET') return json(res, 200, { worlds: await this._worlds(), default: server.worlds.default().id });
     if (route === '/worlds' && m === 'POST') {
       const b = await readJson(req);
@@ -260,17 +260,33 @@ export class AdminPanel {
       return json(res, 200, { id: w.id });
     }
     // ---------------------------------------------------------------- exportar / restaurar configuração
+    if (route === '/config/parts' && m === 'GET') return json(res, 200, { parts: PARTS, worlds: server.worlds.list().map((w) => ({ id: w.id, name: w.meta.name, minigame: w.settings.minigame?.type ?? null })) });
     if (route === '/config/export' && m === 'GET') {
-      const zip = await exportConfig(server, { worlds: url.searchParams.get('worlds') === '1', accounts: url.searchParams.get('accounts') === '1' });
+      // ?parts=settings,lists,worlds,blocks,accounts&only=lobby,build (o formato antigo ?worlds=1&accounts=1 continua valendo)
+      const list = (k) => (url.searchParams.get(k) ?? '').split(',').map((v) => v.trim()).filter(Boolean);
+      const opts = url.searchParams.has('parts')
+        ? { parts: list('parts'), worldIds: list('only') }
+        : { worlds: url.searchParams.get('worlds') === '1', accounts: url.searchParams.get('accounts') === '1' };
+      const zip = await exportConfig(server, opts);
       const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
       server.log.info('Painel: configuração exportada');
       res.writeHead(200, { 'content-type': 'application/zip', 'content-disposition': `attachment; filename="voxelion-config-${stamp}.zip"`, 'content-length': zip.length });
       return res.end(zip);
     }
-    if (route === '/config/import' && m === 'POST') {
+    if (route === '/config/inspect' && m === 'POST') {
       const buf = await readBody(req, (server.cfg.admin.maxUploadMB ?? 200) * 1024 * 1024);
       try {
-        return json(res, 200, await importConfig(server, buf));
+        return json(res, 200, inspectConfig(server, buf));
+      } catch (err) {
+        throw new HttpError(400, err.message);
+      }
+    }
+    if (route === '/config/import' && m === 'POST') {
+      const buf = await readBody(req, (server.cfg.admin.maxUploadMB ?? 200) * 1024 * 1024);
+      const list = (k) => (url.searchParams.get(k) ?? '').split(',').map((v) => v.trim()).filter(Boolean);
+      const opts = url.searchParams.has('parts') ? { parts: list('parts'), worldIds: list('only') } : {};
+      try {
+        return json(res, 200, await importConfig(server, buf, opts));
       } catch (err) {
         throw new HttpError(400, err.message);
       }
@@ -406,6 +422,7 @@ export class AdminPanel {
         minigame: w.settings.minigame?.type ?? null,
         game: game ? game.status() : null,
         gameConfig: w.settings.minigame ? this._gameConfig(w.settings.minigame) : null,
+        gameOptions: w.settings.minigame ? gameOptions(w.settings.minigame.type) : null,
         players: server.playersIn(w).map((s) => s.name),
         disk: await w.diskUsage(),
       });

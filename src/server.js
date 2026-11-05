@@ -22,6 +22,8 @@ import { WorldManager } from './worlds.js';
 const HELLO_TIMEOUT_MS = 10_000;
 const MAX_DATA_BYTES = 64 * 1024;
 const MAX_ERRORS = 20;
+const LOGIN_CMDS = ['login', 'logar', 'entrar', 'l', 'senha'];
+const REGISTER_CMDS = ['registrar', 'register', 'reg', 'cadastrar', 'registro'];
 const PORTAL_COOLDOWN_MS = 3000;
 
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -536,6 +538,7 @@ export class GameServer {
     this.loginFails.delete(`${name.toLowerCase()}|${s.ip}`);
     const auth = await this.players.forceToken(name);
     s.newToken = auth.newToken;
+    s.authAt = Date.now();
     await this.admit(s, name, auth.record, { welcome });
   }
 
@@ -556,12 +559,12 @@ export class GameServer {
     s.rot = [0, 0];
     s.flags = 0;
     s.data = {};
-    const hint = mode === 'login' ? 'Digite /login <senha> no chat' : 'Crie sua senha: /registrar <senha> <senha>';
+    const hint = mode === 'login' ? 'Digite a sua senha no chat' : 'Crie sua senha: digite-a no chat';
     s.send({ t: 'welcome', ...this._welcomePayload(s), name, op: false, players: [], you: { p: s.pos, r: s.rot, f: 0, data: {} } });
     s.title(mode === 'login' ? 'Bem-vindo de volta!' : 'Bem-vindo!', hint, 8);
     const remind = () => {
-      if (mode === 'login') s.system(`O nome ${name} tem conta neste servidor. Digite /login <senha> no chat para entrar.`);
-      else s.system(`Para proteger o nome ${name}, crie uma senha: /registrar <senha> <senha> (pelo menos 6 caracteres). Nos próximos logins: /login <senha>, ou digite-a em "Senha da conta" na lista de servidores.`);
+      if (mode === 'login') s.system(`O nome ${name} tem conta neste servidor. Abra o chat e digite a sua senha (ou /login <senha>).`);
+      else s.system(`Para proteger o nome ${name}, crie uma senha: abra o chat e digite a senha (pelo menos 6 caracteres), depois digite de novo para confirmar. Ou: /registrar <senha> <senha>.`);
     };
     remind();
     s.limbo.remind = setInterval(remind, 20_000);
@@ -599,46 +602,73 @@ export class GameServer {
       case 'paint':
         return s.send({ t: 'paint_reject', x: msg.x, y: msg.y, z: msg.z, f: msg.f, why });
       case 'chat':
-        return this._limboChat(s, String(msg.m ?? '').trim());
+      case 'command':
+      case 'cmd':
+        return this._limboChat(s, String(msg.m ?? msg.text ?? msg.c ?? msg.cmd ?? '').trim());
       case 'menu_open':
       case 'menu_click':
         return s.send({ t: 'menu_msg', m: why });
       case 'hello':
         throw new ClientError('Já conectado.');
       default:
-        return; // ready, data, respawn...: ignorados até entrar
+        // ready, data, respawn...: ignorados até entrar (tipos estranhos vão para o log: ajudam a achar
+        // um cliente que manda o chat de outro jeito)
+        if (!['ready', 'data', 'respawn'].includes(msg.t) && !(s.limbo.seen ??= new Set()).has(msg.t)) {
+          s.limbo.seen.add(msg.t);
+          this.log.info(`Sala de espera: ${s.limbo.name} mandou uma mensagem "${String(msg.t).slice(0, 24)}" (ignorada)`);
+        }
+        return;
     }
   }
 
-  async _limboChat(s, m) {
+  async _limboChat(s, raw) {
     if (!s.chatBucket.take()) return s.system('Calma! Espere um pouco.');
     const L = s.limbo;
     const key = L.name.toLowerCase();
-    const [cmd, a, b] = m.startsWith('/') ? m.slice(1).split(/\s+/) : [''];
-    const c = cmd.toLowerCase();
-    if (['login', 'logar', 'entrar', 'l'].includes(c)) {
-      if (L.mode !== 'login') return s.system('Este nome ainda não tem senha. Crie: /registrar <senha> <senha>');
-      if (!a) return s.system('Uso: /login <senha>');
+    // vale com ou sem o comando: "/login x", "login x" ou só "x"; "/registrar a a", "a a" ou "a" (e
+    // depois "a" de novo). Alguns clientes tratam "/..." localmente e não mandam: o texto puro resolve.
+    const slash = raw.startsWith('/');
+    const words = raw.replace(/^\//, '').trim().split(/\s+/).filter(Boolean);
+    const first = (words[0] ?? '').toLowerCase();
+    const isLogin = LOGIN_CMDS.includes(first);
+    const isReg = REGISTER_CMDS.includes(first);
+    const args = isLogin || isReg ? words.slice(1) : words;
+    this.log.info(`Sala de espera: ${L.name} mandou ${isLogin || isReg ? `/${first}` : slash ? `o comando /${first}` : 'um texto'} (${args.length} palavra(s))`);
+    if (slash && !isLogin && !isReg) return s.system(L.mode === 'login' ? 'Entre primeiro: digite a sua senha no chat (ou /login <senha>).' : 'Crie sua senha primeiro: digite a senha no chat (ou /registrar <senha> <senha>).');
+    if (!args.length) return s.system(L.mode === 'login' ? 'Digite a sua senha no chat (ou /login <senha>).' : 'Digite a senha que você quer usar (ou /registrar <senha> <senha>).');
+
+    if (L.mode === 'login') {
+      if (isReg) return s.system('Este nome já tem senha: digite-a no chat (ou /login <senha>).');
+      const pw = isLogin ? args[0] : words.join(' ');
       const blocked = this._loginBlocked(key, s.ip);
       if (blocked) return s.kick(blocked);
-      if (!this.accounts.verify(L.name, a)) {
+      if (!this.accounts.verify(L.name, pw)) {
         this.log.warn(`Senha da conta errada para ${L.name} (${s.ip})`);
         if (this._loginFailed(key, s.ip) || ++L.tries >= (this.cfg.auth?.maxAttempts ?? 5)) return s.kick('Senhas erradas demais.');
-        return s.system('Senha incorreta. Tente de novo: /login <senha>');
+        return s.system('Senha incorreta. Digite de novo.');
       }
       return this._limboDone(s, 'Senha conferida. Bom jogo!');
     }
-    if (['registrar', 'register', 'reg', 'cadastrar'].includes(c)) {
-      if (L.mode !== 'register' || this.accounts.get(L.name)?.hasPassword) return s.system('Este nome já tem senha: /login <senha>');
-      if (!a || !b) return s.system('Uso: /registrar <senha> <senha> (a mesma senha duas vezes)');
-      const bad = validPassword(a);
+
+    if (isLogin) return s.system('Este nome ainda não tem senha. Digite a senha que você quer criar.');
+    if (this.accounts.get(L.name)?.hasPassword) return s.system('Este nome já tem senha.');
+    let a;
+    let b;
+    if (args.length >= 2) [a, b] = args;
+    else if (L.pending) [a, b] = [L.pending, args[0]];
+    else {
+      const bad = validPassword(args[0]) ?? (args[0].toLowerCase() === key ? 'A senha não pode ser o seu nome.' : null);
       if (bad) return s.system(bad);
-      if (a !== b) return s.system('As duas senhas não são iguais. Uso: /registrar <senha> <senha>');
-      if (a.toLowerCase() === key) return s.system('A senha não pode ser o seu nome.');
-      this._register(L.name, a, s.ip);
-      return this._limboDone(s, 'Conta criada! Nos próximos logins: /login <senha> (ou digite a senha em "Senha da conta" na lista de servidores).');
+      L.pending = args[0];
+      return s.system('Agora digite a mesma senha de novo para confirmar.');
     }
-    return s.system(L.mode === 'login' ? 'Entre na sua conta primeiro: /login <senha>' : 'Crie sua senha primeiro: /registrar <senha> <senha>');
+    L.pending = null;
+    if (args.length > 2 && !isReg) return s.system('A senha não pode ter espaços. Digite de novo.');
+    const bad = validPassword(a) ?? (a.toLowerCase() === key ? 'A senha não pode ser o seu nome.' : null);
+    if (bad) return s.system(`${bad} Digite de novo.`);
+    if (a !== b) return s.system('As duas senhas não são iguais. Comece de novo: digite a senha.');
+    this._register(L.name, a, s.ip);
+    return this._limboDone(s, 'Conta criada! Nos próximos logins é só digitar a senha no chat (ou em "Senha da conta" na lista de servidores).');
   }
 
   async _limboDone(s, message) {
@@ -992,6 +1022,10 @@ export class GameServer {
       // senha nunca vai para o log
       this.log.info(`${s.name} usou: ${/^\/(conta|login|logar|entrar|l|registrar|register|reg|cadastrar)\b/i.test(m) ? m.split(/\s+/).slice(0, 2).join(' ') + ' ***' : m}`);
       return runCommand(this, s, m.slice(1));
+    }
+    // logo depois de entrar, quem digita a senha de novo no chat (costume da sala de espera) não a espalha
+    if (s.authAt && Date.now() - s.authAt < 120_000 && !/\s/.test(m) && m.length >= 6 && m.length <= 64 && this.accounts.verify(s.name, m)) {
+      return s.system('Você já entrou: essa é a sua senha, e ela não foi enviada ao chat.');
     }
     if (this.games.get(s.world.id)?.onChat?.(s, m)) return; // ex.: nota no Build Battle
     this.log.chat(`<${s.name}> ${m}`);

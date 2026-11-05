@@ -84,7 +84,9 @@ test('nome novo: sala de espera até /registrar; nada de jogar antes', async () 
   await a.sys(/registrar/);
   // não aparece para ninguém, não fala, não constrói
   assert.equal(server.byName.has('novata'), false);
-  a.send({ t: 'chat', m: 'oi' });
+  a.send({ t: 'chat', m: 'oi' }); // texto puro vale como senha: curta demais
+  await a.sys(/6 caracteres/);
+  a.send({ t: 'chat', m: '/help' });
   await a.sys(/Crie sua senha/);
   a.send({ t: 'block', x: 1, y: 70, z: 1, b: 'stone' });
   assert.match((await a.wait('block_reject')).why, /conta/);
@@ -187,4 +189,27 @@ test('quem tem a senha derruba alguém parado na sala de espera com o nome', asy
   await dona.wait('welcome');
   assert.match((await parado.wait('kick')).reason, /dono deste nome/);
   await dona.close();
+});
+
+test('sem barra: a senha digitada pura no chat registra (duas vezes) e entra; e não vaza no chat depois', async () => {
+  const a = new Client();
+  await a.hello('Simples');
+  await a.wait('welcome');
+  a.send({ t: 'chat', m: 'batata123' });
+  await a.sys(/de novo para confirmar/);
+  a.send({ t: 'chat', m: 'batata123' });
+  const sw = await a.wait('world');
+  a.send({ t: 'ready', epoch: sw.epoch });
+  await a.sys(/Conta criada/);
+  a.send({ t: 'chat', m: 'batata123' });
+  await a.sys(/não foi enviada/);
+  await a.close();
+
+  const b = new Client();
+  await b.hello('Simples');
+  await b.wait('welcome');
+  b.send({ t: 'chat', m: 'batata123' });
+  await b.wait('world');
+  await b.sys(/Senha conferida/);
+  await b.close();
 });

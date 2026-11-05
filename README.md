@@ -54,6 +54,15 @@ ADMIN_PASSWORD=uma-senha-forte npm start     # ou "admin": { "password": "..." }
 Sem senha, o painel fica desligado. O que for mudado nele (nome, MOTD, vagas, senha, whitelist,
 mundo de entrada) é gravado em `data/settings.json` e vale sobre o `config.json`.
 
+O menu lateral é dividido em setores:
+
+| Setor | Abas |
+|---|---|
+| Geral | Visão geral (com o ✔ do banco de dados), Console |
+| Jogadores | Jogadores e contas, Moderação |
+| Mundos e jogos | Mundos, Minigames (catálogo + os seus, com as opções explicadas) |
+| Sistema | Configurações (servidor, placar, Minecraft), Backup e exportação |
+
 ### Mundos e lobby
 
 - **Novo mundo:** escolha um preset: *Mundo normal*, *Superplano*, *Cidade*, *Vazio* (só uma
@@ -70,6 +79,36 @@ mundo de entrada) é gravado em `data/settings.json` e vale sobre o `config.json
 - No `.zip` só entram `meta.json` e `regions/r.X.Z.vrg|bin`; o resto é ignorado.
 
 ### Minigames
+
+A aba **Minigames** tem um **catálogo**: um clique em *Criar* monta um mundo próprio com a arena e as
+regras do jogo. Em *Seus minigames* cada um mostra o estado da partida, o placar, *Começar agora*,
+*Reiniciar* e as **opções com explicação** (jogadores para começar, duração, moedas do prêmio e as de
+cada jogo). Os jogadores entram pelo menu *Jogos* (tecla N), por `/world <id>` ou por um portal.
+
+**Jogos de partida** (todos com sala de espera, contagem, quem é eliminado assiste do alto, pódio e
+moedas: o 1º ganha o prêmio, o 2º metade, o 3º um quarto, e todos ganham por participar):
+
+| Jogo | Tipo | Como funciona |
+|---|---|---|
+| Spleef | eliminação | quebre o chão de neve debaixo dos outros; quem cai sai |
+| Chão que some | eliminação | cada bloco pisado some logo depois; vários andares |
+| Dança das cores | eliminação | uma cor é anunciada; quando o tempo acaba, só ela fica no chão (cada vez mais rápido) |
+| Plataforma que encolhe | eliminação | a borda some de tempos em tempos e abrem buracos |
+| Pega-pega | eliminação | encoste em alguém para passar o "pega"; quem estiver com ele quando o tempo acaba sai |
+| Corrida de parkour | corrida | percurso novo a cada partida, com checkpoints |
+| Labirinto | corrida | labirinto de cerca viva novo a cada partida; ache o centro dourado |
+| Dropper | corrida | caia pelos poços desviando dos obstáculos até a água; vários níveis |
+| Rei da colina | pontos | fique sozinho na zona dourada, que muda de lugar |
+| Caça ao ouro | pontos | ouro, diamante e esmeralda aparecem pela arena; quebre para pontuar |
+| Mineração relâmpago | pontos | cubo de pedra cheio de minérios, cada um vale pontos (criativo) |
+| Construção rápida | pontos | copie o modelo colorido no seu lote; quem acerta primeiro pontua mais (criativo) |
+| Quiz | pontos | a pergunta aparece no chat; corra para a plataforma da cor da resposta certa (perguntas editáveis) |
+
+Ops podem começar uma partida na hora com `/iniciar`. Para criar um jogo novo no código, basta uma
+classe que estende `ArenaGame` (`src/minigames/arena.js`) e uma linha em `src/minigames/index.js`:
+o preset, o catálogo e o formulário do painel saem sozinhos.
+
+**Os outros:**
 
 - **Build Battle:** com 2 jogadores (configurável) começa uma contagem. Cada um ganha uma **câmara**
   e o mesmo tema, sorteado da lista. As câmaras são salas de vidro de 21×21 (24 de altura) flutuando
@@ -136,9 +175,12 @@ nuvem), entra nos backups automáticos e na exportação de configuração.
 - Todo jogador ganha uma linha no banco ao entrar, com as moedas, os itens da loja e as estatísticas.
 - **Senha obrigatória** (padrão, `auth.required`): quem conecta fica numa **sala de espera**: vê o
   mundo de entrada, mas não constrói, não fala, não aparece para os outros e não recebe o
-  inventário. Nome novo: **`/registrar <senha> <senha>`** (mínimo 6 caracteres). Nome com senha:
-  **`/login <senha>`**. Quem preenche *Senha da conta* na lista de servidores entra direto (e, num
-  nome novo, a conta é criada com ela).
+  inventário. Basta **abrir o chat e digitar a senha**: nome novo digita a senha que quer (mínimo 6
+  caracteres) e depois de novo para confirmar; nome com senha digita a senha. Também valem
+  `/registrar <senha> <senha>` e `/login <senha>`. Quem preenche *Senha da conta* na lista de
+  servidores entra direto (e, num nome novo, a conta é criada com ela). Nada do que é digitado na
+  sala de espera vai para o chat ou para o log, e quem digitar a senha de novo no chat logo depois
+  de entrar não a espalha.
 - Senhas erradas: 5 seguidas (por nome e IP) bloqueiam por 5 minutos; quem não entra em 2 minutos
   é desconectado. Quem tem a senha certa derruba alguém parado na sala de espera com o nome.
 - Nomes antigos sem senha continuam do computador original (token): só o dono cria a senha.
@@ -155,7 +197,13 @@ nuvem), entra nos backups automáticos e na exportação de configuração.
 
 ### Exportar e restaurar a configuração
 
-*Configurações → Exportar e restaurar a configuração* baixa um `.zip` com:
+*Sistema → Backup e exportação* mostra o ✔ do banco de dados, os backups automáticos e os cartões
+de exportar e restaurar. Na exportação você **marca o que vai junto** (atalhos: *Só configurações*,
+*Configurações + contas*, *Tudo*) e pode escolher **só alguns mundos**. Ao restaurar, o painel
+**lê o pacote e mostra o que tem dentro** (configurações, listas, cada mundo marcado como *novo* ou
+*substitui*, contas) e só aplica o que ficar marcado.
+
+O `.zip` pode ter:
 - o que o painel configura (nome, MOTD, senha, vagas, placar, mundo de entrada), o `config.json`;
 - ops, bans, bans por IP e whitelist;
 - a configuração de cada mundo (nome, seed, tipo, spawn, proteção, portais e as opções dos

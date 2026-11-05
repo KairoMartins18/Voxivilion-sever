@@ -27,7 +27,8 @@ Cliente → servidor (primeira mensagem, até 10 s após conectar):
   o `welcome` traz um token novo. Errada: `kick`. Num nome sem senha, cria a conta com ela.
 - **Senha obrigatória** (padrão no servidor): sem `account`, o login cai na **sala de espera**: chega
   um `welcome` normal (mundo de entrada, `you.data` vazio, sem token, `players` vazio) e mensagens de
-  chat pedindo `/registrar <senha> <senha>` (nome novo) ou `/login <senha>`. Até lá só `chat`, `move`,
+  chat pedindo a senha. O jogador digita a senha no chat (texto puro; nome novo digita duas vezes)
+  ou usa `/registrar <senha> <senha>` / `/login <senha>`. Até lá só `chat`, `move`,
   `want` e `ping` valem (`block`/`paint` voltam como `*_reject`). Com a senha certa chega um `world`
   com o inventário e a posição de verdade (e `token`); responda `ready` como numa troca de mundo.
 

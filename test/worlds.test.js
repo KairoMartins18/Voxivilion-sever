@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { strToU8, zipSync } from 'fflate';
+import { strToU8, unzipSync, zipSync } from 'fflate';
 import WebSocket from 'ws';
 import { defaultConfig } from '../src/config.js';
 import { PROTOCOL_VERSION } from '../src/constants.js';
@@ -653,6 +653,33 @@ test('contas: /conta criar protege o nome, a senha entra de outro computador e o
   assert.equal(server.accounts.get('Contista').hasPassword, false);
   // a senha nunca vai para o log
   assert.ok(!server.log.backlog().some((l) => /abc123/.test(l.m ?? l)));
+});
+
+test('exportar só algumas partes; a prévia mostra o conteúdo e a restauração aplica só o marcado', async () => {
+  let r = await panel.call('/config/parts');
+  assert.ok(r.body.parts.settings && r.body.parts.blocks);
+  r = await panel.call('/config/export?parts=settings,worlds&only=hub');
+  assert.equal(r.status, 200);
+  const zip = r.body;
+  const names = Object.keys(unzipSync(new Uint8Array(zip)));
+  assert.ok(names.includes('settings.json'));
+  assert.ok(names.includes('worlds/hub/meta.json'));
+  assert.ok(!names.some((n) => n.startsWith('lists/') || n.startsWith('players/') || n.includes('/regions/')));
+  assert.ok(!names.some((n) => n.startsWith('worlds/') && !n.startsWith('worlds/hub/')));
+  r = await panel.call('/config/inspect', { method: 'POST', raw: zip });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.settings, true);
+  assert.deepEqual(r.body.worlds.map((w) => [w.id, w.exists]), [['hub', true]]);
+  assert.equal(r.body.accounts, false);
+  // só os mundos: as configurações do pacote não são aplicadas
+  const motd = server.cfg.motd;
+  await panel.call('/settings', { method: 'PUT', body: { motd: 'mudou depois' } });
+  r = await panel.call('/config/import?parts=worlds', { method: 'POST', raw: zip });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.settings, false);
+  assert.deepEqual(r.body.worlds, ['hub']);
+  assert.equal(server.cfg.motd, 'mudou depois');
+  await panel.call('/settings', { method: 'PUT', body: { motd } });
 });
 
 test('exportar e restaurar a configuração (com mundos e contas)', async () => {

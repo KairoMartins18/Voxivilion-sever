@@ -8,6 +8,8 @@
 //   como "menu_click". Abrem pela tecla do menu (N), por /menu, /loja, /perfil ou pisando nas
 //   lojinhas do lobby.
 
+import { MINIGAMES } from './minigames/index.js';
+
 export const COLORS = {
   '&0': '#000000', '&1': '#2222aa', '&2': '#22aa22', '&3': '#22aaaa', '&4': '#aa2222', '&5': '#aa66ff', '&6': '#ffaa22', '&7': '#aaaaaa',
   '&8': '#555555', '&9': '#5555ff', '&a': '#55ff55', '&b': '#66eeff', '&c': '#ff5555', '&d': '#ff66ff', '&e': '#ffff55', '&f': '#ffffff',
@@ -285,7 +287,7 @@ export class Economy {
         return {
           id: `world:${w.id}`,
           name: w.meta.name,
-          icon: { build_battle: '✎', oneblock: '▣', skyblock: '☁', plots: '⌂', lobby: '★' }[g] ?? (w.meta.type === 2 ? '▥' : '◈'),
+          icon: MINIGAMES[g]?.info?.icon ?? (w.meta.type === 2 ? '▥' : '◈'),
           color: hex(w === s.world ? '&a' : '&b'),
           desc: `${server.playersIn(w).length} jogando${w === s.world ? ' · você está aqui' : ''}`,
           state: w === s.world ? 'owned' : 'go',
