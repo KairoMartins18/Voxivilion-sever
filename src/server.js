@@ -10,8 +10,6 @@ import { applySettings, loadSettings } from './config.js';
 import { BLOCK_NAME_RE, PLAYER_NAME_RE, PROTOCOL_VERSION, WORLD_HEIGHT, chunkOf, regionOf } from './constants.js';
 import { runCommand } from './commands.js';
 import { loadLists } from './lists.js';
-import { Music } from './music.js';
-import { PortalFx } from './portals.js';
 import { Accounts, validPassword } from './accounts.js';
 import { Economy } from './economy.js';
 import { HudManager } from './hud.js';
@@ -57,13 +55,17 @@ class Session {
     this.errors = 0;
     this.queue = Promise.resolve();
     this.alive = true;
+    this.ping = 0;
+    this.latency = 0;
+    this.pingStart = 0;
+    this.lastPingAt = 0;
     this.kind = 'voxelion';
     this.gameHud = null;
     this.hudSent = null;
     const L = server.cfg.limits;
     this.blockBucket = new TokenBucket(L.blocksPerSecond, L.blockBurst);
     this.chatBucket = new TokenBucket(L.chatPerSecond, L.chatBurst);
-    this.chunkBucket = new TokenBucket(L.chunkRequestsPerSecond, L.chunkRequestsPerSecond * 2);
+    this.chunkBucket = new TokenBucket(L.chunkRequestsPerSecond * 2, L.chunkRequestsPerSecond * 4);
     this.menuBucket = new TokenBucket(6, 12);
     this.menuOpen = null;
   }
@@ -147,8 +149,6 @@ export class GameServer {
     this.games = new Map(); // id do mundo -> minigame rodando
     this.hudManager = new HudManager(this);
     this.economy = new Economy(this);
-    this.music = new Music(this);
-    this.portalFx = new PortalFx(this);
     this.startedAt = Date.now();
   }
 
@@ -166,7 +166,6 @@ export class GameServer {
     if (!cfg.backups.dir) cfg.backups.dir = path.join(path.dirname(cfg.worldsDir), 'backups');
     this.worlds = new WorldManager(cfg, this.log);
     await this.worlds.load();
-    await this.music.init();
     // contas e perfis no banco SQLite (data/voxelion.db); aberto antes do backup de início
     this.accounts = new Accounts(this, path.join(cfg.dataDir, 'voxelion.db')).open();
     this.backups = new Backups(this);
@@ -174,7 +173,6 @@ export class GameServer {
     if (cfg.backups.enabled && cfg.backups.onStart) await this.backups.run('ao iniciar');
     this.backups.start();
     for (const w of this.worlds.list()) this._attachGame(w);
-    await this.portalFx.relink();
     this.players = new PlayerStore(path.join(cfg.dataDir, 'players'), path.join(cfg.world.dir, 'players'));
     // contas e perfis no banco SQLite (data/voxelion.db): o perfil do banco vale sobre o arquivo
     this.players.onLoad = (rec) => {
@@ -191,10 +189,16 @@ export class GameServer {
     this.admin = new AdminPanel(this);
 
     this.http = http.createServer((req, res) => this._http(req, res));
+    const deflateConfig = cfg.noDeflate ? false : {
+      threshold: 2048,
+      serverNoContextTakeover: true,
+      clientNoContextTakeover: true,
+      zlibDeflateOptions: { level: 1 },
+    };
     this.wss = new WebSocketServer({
       server: this.http,
       maxPayload: cfg.limits.maxMessageBytes,
-      perMessageDeflate: { threshold: 1024 },
+      perMessageDeflate: deflateConfig,
     });
     this.wss.on('connection', (ws, req) => this._connection(ws, req));
     // o ws repete aqui os erros do servidor HTTP (ex.: porta em uso); sem ouvinte o processo cai
@@ -269,7 +273,7 @@ export class GameServer {
       protocol: PROTOCOL_VERSION,
       gameVersion: this.cfg.gameVersion,
       password: !!this.cfg.password,
-      players: { online: list.length, max: this.cfg.maxPlayers, list },
+      players: { online: list.length, max: this.cfg.maxPlayers, list, pings: Object.fromEntries([...this.byName.values()].map((s) => [s.name, s.ping || s.latency || 0])) },
       world: { id: w.id, name: w.meta.name, mode: w.meta.mode, type: w.meta.type },
       worlds: this.worlds.list().map((o) => ({ id: o.id, name: o.meta.name, players: this.playersIn(o).length, minigame: o.settings.minigame?.type ?? null })),
     };
@@ -282,14 +286,6 @@ export class GameServer {
         this.log.error(`Painel ${req.method} ${url.pathname}: ${err.stack ?? err}`);
         if (!res.headersSent) res.writeHead(500, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: 'Erro interno.' }));
-      });
-      return;
-    }
-    if ((req.method === 'GET' || req.method === 'HEAD') && (url.pathname === '/music' || url.pathname.startsWith('/music/'))) {
-      this.music.serve(req, res, url.pathname).catch((err) => {
-        this.log.error(`Música ${url.pathname}: ${err.message}`);
-        if (!res.headersSent) res.writeHead(500);
-        res.end();
       });
       return;
     }
@@ -319,6 +315,16 @@ export class GameServer {
   }
 
   _connection(ws, req) {
+    try {
+      if (req?.socket?.setNoDelay) {
+        req.socket.setNoDelay(true);
+        req.socket.setKeepAlive(true, 10000);
+      }
+      if (ws._socket?.setNoDelay) {
+        ws._socket.setNoDelay(true);
+        ws._socket.setKeepAlive(true, 10000);
+      }
+    } catch {}
     const s = new Session(this, ws, this.ipOf(req));
     this.sessions.add(s);
     if (this.lists.ipBans.has(s.ip)) {
@@ -326,7 +332,13 @@ export class GameServer {
       return;
     }
     const helloTimer = setTimeout(() => !s.playing && s.kick('Tempo esgotado no login.'), HELLO_TIMEOUT_MS);
-    ws.on('pong', () => (s.alive = true));
+    ws.on('pong', () => {
+      s.alive = true;
+      if (s.pingStart > 0) {
+        s.latency = Math.max(0, Math.round(performance.now() - s.pingStart));
+        s.ping = s.latency;
+      }
+    });
     ws.on('message', (raw, isBinary) => {
       if (isBinary) return s.kick('Mensagens binárias não são aceitas.');
       let msg;
@@ -336,6 +348,11 @@ export class GameServer {
         return s.kick('JSON inválido.');
       }
       if (!msg || typeof msg !== 'object' || typeof msg.t !== 'string') return s.kick('Mensagem sem tipo.');
+      if (msg.t === 'ping') {
+        s.lastPingAt = Date.now();
+        s.send({ t: 'pong', n: msg.n });
+        return;
+      }
       this.enqueue(s, msg);
     });
     ws.on('close', () => {
@@ -607,8 +624,6 @@ export class GameServer {
     s.gameHud = null;
     this.hudManager.reset(s); // o cliente limpa o placar ao trocar de cena
     this._portalCounts(s);
-    this.portalFx.resync(w); // quem chega vê a animação inteira
-    this.music.sendTo(s); // a playlist deste mundo (o jogo toca; veja "music" no PROTOCOL.md)
     if (game) Promise.resolve(game.onJoin(s)).catch((e) => this.log.error(`Minigame ${w.id} (entrada de ${s.name}): ${e.stack ?? e}`));
   }
 
@@ -889,7 +904,6 @@ export class GameServer {
     for (const w of this.worlds.list()) w.tick(dt, this.cfg.dayMinutes);
     this.hudManager.tick(dt);
     this.economy.tick(dt);
-    this.portalFx.tick(dt);
     for (const g of this.games.values()) {
       try {
         g.tick?.(dt);
@@ -902,6 +916,7 @@ export class GameServer {
     for (const s of moved) s.moved = false;
     const range = this.cfg.entityDistance;
     for (const o of this.byName.values()) {
+      if (o.ws?.bufferedAmount > 128 * 1024) continue; // socket congestion: drop non-critical moves to avoid lag bufferbloat
       const l = [];
       for (const s of moved) {
         if (s === o || s.world !== o.world) continue;
@@ -921,6 +936,7 @@ export class GameServer {
         continue;
       }
       s.alive = false;
+      s.pingStart = performance.now();
       s.ws.ping();
     }
   }
@@ -955,13 +971,11 @@ export class GameServer {
     this.games.get(w.id)?.stop();
     this.games.delete(w.id);
     await this.worlds.remove(id);
-    await this.portalFx.relink(); // o portal que levava para lá fica livre (e pega outro mundo, se houver)
   }
 
   async createWorld(id, opts) {
     const w = await this.worlds.create(id, opts);
     this._attachGame(w);
-    await this.portalFx.relink(); // o mundo novo ganha um portal livre no lobby
     return w;
   }
 
@@ -978,7 +992,6 @@ export class GameServer {
     }
     const w = await this.worlds.importZip(id, buf, { replace });
     this._attachGame(w);
-    await this.portalFx.relink();
     return w;
   }
 

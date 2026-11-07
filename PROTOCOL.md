@@ -85,7 +85,7 @@ Se o login falhar, chega `{ "t": "kick", "reason": "..." }` e a conexão fecha.
 |---|---|---|
 | `chunk` | `cx, cz, pal: [nomes], b: [lx,lz,y,i, ...], p: [lx,lz,y,face,r,g,b,a, ...]` | resposta a `want` (sempre vem, mesmo vazio). `i` indexa `pal` |
 | `block` | `x, y, z, b, by` | alguém por perto alterou um bloco |
-| `blocks` | `l: [[x,y,z,"nome"], ...], by` | edição em massa. `by: 0` = o servidor (também a animação dos portais: são só enfeite, não ficam gravados no mundo; o `chunk` traz a moldura original) |
+| `blocks` | `l: [[x,y,z,"nome"], ...], by` | edição em massa |
 | `block_reject` | `x, y, z, why` | sua edição foi recusada: desfaça localmente |
 | `blocks_reject` | `l: [x,y,z, ...]` | itens recusados de um `blocks` |
 | `paint` / `paint_reject` | como acima | |
@@ -97,8 +97,6 @@ Se o login falhar, chega `{ "t": "kick", "reason": "..." }` e a conexão fecha.
 | `time` | `v: 0..1`, `lock?` | hora do dia (a cada 10 s e após `/time`). Igual a `time_of_day` do jogo. `lock: true` = mundo "sempre dia": não avance a hora (o `world.time_locked` do welcome diz o mesmo) |
 | `op` | `v: bool` | ganhou/perdeu permissão de admin |
 | `world` | os mesmos campos do `welcome` (sem `token`) | o servidor levou você para outro mundo (portal, `/world`, painel, minigame). Recarregue a cena com esses dados e responda `ready` com o `epoch` |
-| `music` | `tracks: [{id, title, url, loop}], volume, shuffle, paused?` ou `stop: true` ou `pause: true` / `resume: true` | playlist do mundo em que você está (chega depois de `welcome`/`world` e quando o painel muda). Toque as faixas em sequência (ou embaralhadas) em loop; troque com um fade curto. `url` é relativo ao servidor: `http(s)://<mesmo host e porta do WebSocket><url>`. `stop`: pare tudo; `pause`/`resume`: pause e continue a mesma faixa (ex.: dança das cadeiras) |
-| `jingle` | `id, url, volume` | vinheta curta (vitória, fim de partida) por cima da música, sem loop |
 | `portals` | `l: [{min, max, axis, label, target, name, players}]` | portais do mundo para desenhar (também no `welcome`/`world` como `portals`). `axis`: `x` = moldura ao longo de x; `null` = descubra pela moldura. Chega de novo quando a contagem de jogadores muda |
 | `spawn` | `p: [x,y,z]` | o spawn do mundo mudou (`/setworldspawn`, ou o primeiro jogador num mundo de plots sem spawn) |
 | `menu` | `id, title, sub, back, coins, items: [{id, name, icon, color, desc, price, state, button}]` ou `close: true` | menu do servidor (loja, perfil, jogos). `state`: `buy`, `owned`, `equipped`, `locked`, `go` (abre outro menu) ou `info` (sem botão). `back`: o menu do botão Voltar |
@@ -130,21 +128,6 @@ cena e é acessível por `NetClient.current`.
 - Edições, pinturas e posições só são enviadas a quem está perto (`viewDistance` / `entityDistance`).
 
 ## HTTP
-
-`GET /music/` → `{ enabled, tracks: [{ id, title, url, loop, bytes }] }` e `GET /music/<arquivo>` → o áudio
-(`audio/wav`, `audio/ogg` ou `audio/mpeg`). Públicos, com CORS liberado; o jogo pode guardar em cache.
-
-### Música no jogo (o que falta do lado do cliente)
-
-O servidor já manda `music`/`jingle` e serve os arquivos, mas só se ouve algo quando o jogo tocar:
-
-1. Ao receber `music` com `tracks`: baixe cada `url` (HTTPRequest) uma vez e guarde em `user://cache/music/<id>`.
-2. Toque com um `AudioStreamPlayer` (WAV: `AudioStreamWAV`, OGG: `AudioStreamOggVorbis.load_from_buffer`,
-   MP3: `AudioStreamMP3`), no `volume` recebido (de 0 a 1, multiplique pelo volume de música do jogador),
-   passando para a próxima faixa ao terminar (`loop` = repetir a lista).
-3. `pause`/`resume`/`stop` como o nome diz; `jingle` num segundo player, sem parar a música.
-4. Uma opção "Música do servidor" no menu de configurações; `/musica off` também desliga pelo servidor.
-
 
 `GET /status` →
 `{ name, motd, protocol, gameVersion, password: bool, players: { online, max, list }, world: { name, mode, type } }`

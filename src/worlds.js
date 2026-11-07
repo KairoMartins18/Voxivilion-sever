@@ -31,8 +31,9 @@ export class WorldManager {
     // pasta única das versões anteriores (./world): continua valendo, com o nome da pasta como id
     const legacy = cfg.world.dir;
     const legacyId = path.basename(legacy).toLowerCase().replace(/[^a-z0-9_-]/g, '_').slice(0, 32) || 'world';
-    if (fs.existsSync(path.join(legacy, 'meta.json')) && !this.worlds.has(legacyId)) {
-      await this._open(legacyId, legacy);
+    if (fs.existsSync(path.join(legacy, 'meta.json'))) {
+      if (!this.worlds.has(legacyId)) await this._open(legacyId, legacy);
+      if (cfg._exactWorld) this.cfg.defaultWorld = legacyId;
     }
     if (this.worlds.size === 0) {
       await this.create('world', { preset: 'normal', name: cfg.world.name, seed: cfg.world.seed, mode: cfg.world.mode, type: cfg.world.type });

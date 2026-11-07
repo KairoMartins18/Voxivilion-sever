@@ -51,6 +51,7 @@ export class HudManager {
       op: s.isOp ? 'admin' : '',
       coins: srv.economy?.coins(s) ?? 0,
       rank: srv.economy?.rank(s.record)?.name ?? 'Membro',
+      ping: typeof s.ping === 'number' ? Math.round(s.ping) : typeof s.latency === 'number' ? Math.round(s.latency) : 0,
     };
   }
 

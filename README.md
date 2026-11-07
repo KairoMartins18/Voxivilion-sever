@@ -74,29 +74,6 @@ mundo de entrada) é gravado em `data/settings.json` e vale sobre o `config.json
 
 ### Minigames
 
-**Jogos de partida** (23): cada um vira um preset de mundo e aparece na aba *Minigames* para criar com
-um clique. Todos têm sala de espera, contagem, arena que se refaz a cada partida, quem sai assiste do
-alto, pódio com moedas (1º o prêmio, 2º metade, 3º um quarto, todos ganham por participar), vinheta
-de vitória e opções com nome no painel. Ops começam na hora com `/iniciar`.
-
-| Jogo | Tipo | Como funciona |
-|---|---|---|
-| Spleef, Chão que some, Dança das cores, Plataforma que encolhe, Pega-pega | eliminação | os 5 primeiros |
-| Corrida de parkour, Labirinto, Dropper | corrida | |
-| Rei da colina, Caça ao ouro, Mineração relâmpago, Construção rápida, Quiz | pontos | |
-| **A lava sobe** | eliminação | a lava sobe pela torre; escale as plataformas |
-| **Corrida da ponte** | corrida | construa uma ponte na sua raia até o ouro (criativo, sem voar) |
-| **Acerte a toupeira** | pontos | blocos surgem nos buracos: lã 1, ouro 3, TNT −3 |
-| **Sequência de cores** | eliminação | as placas acendem numa ordem que cresce; pise na mesma ordem |
-| **Esconde-esconde** | pontos | o pegador conta preso numa jaula; quem é achado vira pegador |
-| **Pinte o chão** | pontos | o chão onde você pisa fica com a sua cor |
-| **Dança das cadeiras** | eliminação | quando a música para, surgem cadeiras douradas, uma a menos que os jogadores |
-| **Ponte de vidro** | corrida | em cada par de vidros, um quebra quando alguém pisa |
-| **Batatinha frita 1, 2, 3** | corrida | ande no verde, congele no vermelho; quem se mexe volta |
-| **Campo minado** | corrida | minas escondidas; pisou, volta ao começo e a mina fica à vista |
-
-**Os outros:**
-
 - **Build Battle:** com 2 jogadores (configurável) começa uma contagem. Cada um ganha uma **câmara**
   e o mesmo tema, sorteado da lista. As câmaras são salas de vidro de 21×21 (24 de altura) flutuando
   no vazio, com moldura de quartzo e luzes, como no Hypixel; 12 por mundo. Durante a construção, a
@@ -297,24 +274,6 @@ O volume `/srv` guarda `config.json`, `world/` e `data/`.
 | `limits.*` | | anti-flood (edições/s, chat/s, chunks/s, tamanho de mensagem) |
 
 O arquivo de configuração pode ser outro: `VOXELION_CONFIG=/caminho/config.json npm start`.
-
-### Portais
-
-O lobby grande sempre tem **5 portais**. Mundo criado (ou importado) ganha sozinho o primeiro portal
-livre, minigames primeiro; apagar o mundo libera o portal. Os portais são **animados pelo servidor**:
-duas luzes correm em volta da moldura, uma cortina de vidro tremula no alto da abertura (acima da
-cabeça, não atrapalha passar) e o piso pulsa, tudo na cor do jogo de destino. Portal sem destino fica
-apagado. A animação vai só para quem está no mundo e não fica gravada no mapa.
-
-### Música
-
-O servidor compõe na primeira vez 7 trilhas originais (praça, arena, construção, aventura, noite e as
-vinhetas de vitória e fim de partida) em `data/music`, e serve tudo em `/music/`. Cada mundo toca a
-playlist do seu tipo (lobby: praça; partidas: arena; construção: construção; o resto: aventura e noite)
-ou a escolhida em *Configurações → Música*, onde também dá para ouvir, enviar músicas (`.ogg`, `.mp3`
-ou `.wav`, até 25 MB), mudar o volume e desligar tudo. Cada jogador desliga a dele com `/musica off`.
-**O jogo precisa tocar a mensagem `music`** (veja "Música no jogo" no `PROTOCOL.md`); até lá, nada
-muda para quem joga.
 
 ## Comandos
 

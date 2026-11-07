@@ -34,14 +34,6 @@ export const DEFAULTS = {
   // Placar lateral com o logo (o painel edita; veja src/hud.js)
   hud: {},
 
-  // Música: o servidor serve as trilhas (data/music) e diz ao jogo o que tocar em cada mundo.
-  // O painel muda (Configurações -> Música); volume de 0 a 1.
-  music: {
-    enabled: true,
-    volume: 0.6,
-    maxUploadMB: 25,
-  },
-
   // Backups .zip de cada mundo (src/persistence.js). dir vazio = "backups" ao lado de worldsDir
   // (na nuvem: /srv/backups, no mesmo volume). onStart: um backup a cada vez que o servidor sobe,
   // ou seja, a cada deploy, antes de a versão nova mexer nos mundos.
@@ -108,17 +100,20 @@ const ENV_KEYS = {
   OPS: ['_ops', (v) => v.split(',').map((s) => s.trim()).filter(Boolean)],
   ADMIN_PASSWORD: ['admin.password', String],
   DEFAULT_WORLD: ['defaultWorld', String],
+  WORLD_DIR: ['world.dir', String],
+  WORLDS_DIR: ['worldsDir', String],
+  HOST: ['host', String],
   BACKUP_HOURS: ['backups.everyHours', Number],
   BACKUP_KEEP: ['backups.keep', Number],
 };
 
 // O que o painel pode mudar em tempo de execução (gravado em data/settings.json, vale sobre tudo).
-export const RUNTIME_KEYS = ['serverName', 'motd', 'maxPlayers', 'password', 'whitelist', 'defaultWorld', 'minecraft', 'hud', 'music'];
+export const RUNTIME_KEYS = ['serverName', 'motd', 'maxPlayers', 'password', 'whitelist', 'defaultWorld', 'minecraft', 'hud'];
 
 export function applySettings(cfg, settings) {
   for (const k of RUNTIME_KEYS) {
     if (!(k in settings)) continue;
-    cfg[k] = k === 'minecraft' || k === 'hud' || k === 'music' ? { ...cfg[k], ...settings[k] } : settings[k];
+    cfg[k] = k === 'minecraft' || k === 'hud' ? { ...cfg[k], ...settings[k] } : settings[k];
   }
 }
 
@@ -135,6 +130,23 @@ export function saveSettings(cfg) {
   const file = path.join(cfg.dataDir, 'settings.json');
   fs.writeFileSync(`${file}.tmp`, JSON.stringify(out, null, 2));
   fs.renameSync(`${file}.tmp`, file);
+}
+
+export function applyCliArgs(cfg, args = process.argv.slice(2)) {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    const next = () => args[++i];
+    if (a === '--port' || a === '-p') cfg.port = Number(next()) || cfg.port;
+    else if (a === '--host' || a === '-h') cfg.host = String(next() ?? cfg.host);
+    else if (a === '--world' || a === '-w') {
+      cfg.world.dir = path.resolve(process.cwd(), String(next() ?? cfg.world.dir));
+      cfg._exactWorld = true;
+    }
+    else if (a === '--worlds') cfg.worldsDir = String(next() ?? cfg.worldsDir);
+    else if (a === '--name' || a === '-n') cfg.serverName = String(next() ?? cfg.serverName);
+    else if (a === '--max-players' || a === '-m') cfg.maxPlayers = Number(next()) || cfg.maxPlayers;
+    else if (a === '--no-deflate') cfg.noDeflate = true;
+  }
 }
 
 export function applyEnv(cfg, env) {
@@ -156,10 +168,11 @@ export function loadConfig(file = process.env.VOXELION_CONFIG ?? 'config.json') 
   }
   const cfg = merge(DEFAULTS, user);
   applyEnv(cfg, process.env);
+  applyCliArgs(cfg);
   const base = path.dirname(abs);
   cfg.dataDir = path.resolve(base, cfg.dataDir);
   cfg.worldsDir = path.resolve(base, cfg.worldsDir);
-  cfg.world.dir = path.resolve(base, cfg.world.dir);
+  if (!cfg._exactWorld) cfg.world.dir = path.resolve(base, cfg.world.dir);
   if (cfg.backups.dir) cfg.backups.dir = path.resolve(base, cfg.backups.dir);
   cfg._file = fs.existsSync(abs) ? abs : null;
   return cfg; // o data/settings.json (painel) é aplicado pelo GameServer ao iniciar

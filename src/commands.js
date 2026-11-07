@@ -25,6 +25,18 @@ const COMMANDS = {
       ctx.reply(`${names.length}/${ctx.server.cfg.maxPlayers} online: ${names.join(', ') || '(ninguém)'}`);
     },
   },
+  ping: {
+    public: true,
+    usage: 'ping',
+    desc: 'mostra a latência (ping) da sua conexão com o servidor',
+    run(ctx) {
+      const s = ctx.sender;
+      if (!s) return ctx.reply('Ping do console local: 0 ms.');
+      const p = s.ping ?? s.latency;
+      const ms = typeof p === 'number' && Number.isFinite(p) ? Math.round(p) : null;
+      ctx.reply(ms !== null ? `Seu ping: ${ms} ms.` : 'Calculando ping...');
+    },
+  },
   msg: {
     public: true,
     usage: 'msg <jogador> <mensagem>',
@@ -246,30 +258,6 @@ const COMMANDS = {
       await server.sendToWorld(sender, w);
     },
   },
-  musica: {
-    public: true,
-    usage: 'musica [on|off]',
-    desc: 'liga ou desliga a música do servidor para você',
-    run(ctx, [arg]) {
-      const s = ctx.sender;
-      if (!s) return ctx.reply('Só jogadores.');
-      const music = ctx.server.music;
-      const a = String(arg ?? '').toLowerCase();
-      if (['on', 'ligar', 'liga', 'sim'].includes(a)) {
-        music.toggle(s, true);
-        return ctx.reply('Música ligada.');
-      }
-      if (['off', 'desligar', 'desliga', 'nao', 'não'].includes(a)) {
-        music.toggle(s, false);
-        return ctx.reply('Música desligada para você. /musica on liga de novo.');
-      }
-      if (!music.enabled) return ctx.reply('A música está desligada neste servidor.');
-      if (s.record.musicOff) return ctx.reply('Sua música está desligada. /musica on liga.');
-      const m = music.worldMusic(s.world);
-      if (m.off) return ctx.reply('Este mundo está sem música.');
-      ctx.reply(`Tocando aqui: ${m.playlist.map((id) => music.tracks.get(id)?.title ?? id).join(', ')}. /musica off desliga para você.`);
-    },
-  },
   lobby: {
     public: true,
     usage: 'lobby',
@@ -447,7 +435,7 @@ const COMMANDS = {
   },
 };
 
-const ALIASES = { music: 'musica', som: 'musica', setspawn: 'setworldspawn', hub: 'lobby', mundo: 'world', mundos: 'world', tell: 'msg', w: 'msg' };
+const ALIASES = { setspawn: 'setworldspawn', hub: 'lobby', mundo: 'world', mundos: 'world', tell: 'msg', w: 'msg' };
 
 /**
  * Executa uma linha de comando (sem a "/"). sender = sessão do jogador ou null para o console/painel.
