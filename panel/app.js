@@ -268,7 +268,7 @@ function renderPlayers() {
           h('td', {}, a.hasPassword ? h('span', { class: 'tag on' }, 'com senha') : h('span', { class: 'tag' }, 'só token')),
           h('td', {}, `${a.coins} ⛃`),
           h('td', { class: 'muted' }, a.lastLogin ? new Date(a.lastLogin).toLocaleString('pt-BR') : '-'),
-          h('td', {}, h('button', { class: 'small danger', onclick: () => confirm(`Tirar a senha e o token de ${a.name}? O próximo login com esse nome fica com ele.`) && act(() => api(`/accounts/${a.name}/reset`, { method: 'POST' }), `Conta de ${a.name} liberada`).then(loadAccounts) }, 'Liberar nome')),
+          h('td', {}, h('button', { class: 'small danger', onclick: () => confirm(`Liberar o nome ${a.name}? Ele deixa de estar preso à conta atual e o próximo login com esse nome fica com ele.`) && act(() => api(`/accounts/${a.name}/reset`, { method: 'POST' }), `Conta de ${a.name} liberada`).then(loadAccounts) }, 'Liberar nome')),
         )))
       : h('p', { class: 'muted' }, 'Nenhuma conta.'));
   };
@@ -278,7 +278,7 @@ function renderPlayers() {
   $('#tab-players').replaceChildren(
     h('h2', {}, 'Jogadores'),
     h('div', { class: 'card' }, h('h3', {}, 'Contas (banco de dados)'),
-      h('p', { class: 'muted' }, 'Quem cria conta (/conta criar no jogo) entra de qualquer computador com a senha. "Liberar nome" serve para quem esqueceu a senha.'),
+      h('p', { class: 'muted' }, 'Os jogadores entram com a conta do jogo (a do launcher), sem senha. "Liberar nome" solta um nome da conta presa a ele, para outra conta poder usá-lo.'),
       h('div', { class: 'row' }, accSearch, h('button', { class: 'small', onclick: loadAccounts }, 'Procurar')),
       accBox),
     h('div', { class: 'card' }, h('h3', {}, `Online (${online.length})`), playersTable(online, true)),

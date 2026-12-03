@@ -10,7 +10,8 @@ import { applySettings, loadSettings } from './config.js';
 import { BLOCK_NAME_RE, PLAYER_NAME_RE, PROTOCOL_VERSION, WORLD_HEIGHT, chunkOf, regionOf } from './constants.js';
 import { runCommand } from './commands.js';
 import { loadLists } from './lists.js';
-import { Accounts, validPassword } from './accounts.js';
+import { Accounts } from './accounts.js';
+import { GameAccounts, TokenError } from './game_accounts.js';
 import { Economy } from './economy.js';
 import { HudManager } from './hud.js';
 import { createMinigame } from './minigames/index.js';
@@ -168,6 +169,7 @@ export class GameServer {
     await this.worlds.load();
     // contas e perfis no banco SQLite (data/voxelion.db); aberto antes do backup de início
     this.accounts = new Accounts(this, path.join(cfg.dataDir, 'voxelion.db')).open();
+    this.gameAccounts = new GameAccounts({ projectId: cfg.gameAccounts?.projectId });
     this.backups = new Backups(this);
     // backup antes de os minigames (código novo do deploy) mexerem nos mundos
     if (cfg.backups.enabled && cfg.backups.onStart) await this.backups.run('ao iniciar');
@@ -447,46 +449,49 @@ export class GameServer {
     if (cfg.strictVersion && majorMinor(msg.version) !== majorMinor(cfg.gameVersion)) {
       return s.kick(`Versão do jogo incompatível: o servidor usa ${cfg.gameVersion}, você está na ${msg.version}.`);
     }
-    const name = String(msg.name ?? '');
+    // conta do jogo (padrão): o nome vem da conta (Firebase), conferida pelo ID token; sem senha
+    let account = null;
+    if (cfg.gameAccounts?.required) {
+      if (!msg.idToken) return s.kick('Entre com a conta do jogo: abra o The Sole Architect pelo launcher.');
+      try {
+        account = await this.gameAccounts.verify(String(msg.idToken));
+      } catch (err) {
+        if (err instanceof TokenError) {
+          this.log.warn(`Conta do jogo recusada (${s.ip}): ${err.message}`);
+          return s.kick('Conta do jogo inválida ou expirada. Feche o jogo e abra de novo pelo launcher.');
+        }
+        this.log.error(`Não deu para conferir a conta do jogo: ${err.message}`);
+        return s.kick('O servidor não conseguiu conferir sua conta agora. Tente de novo em instantes.');
+      }
+      if (!s.open) return;
+      if (cfg.gameAccounts.requireVerifiedEmail && !account.emailVerified) {
+        return s.kick('Confirme o e-mail da sua conta (no launcher, aba Conta) antes de entrar.');
+      }
+      if (!PLAYER_NAME_RE.test(account.name)) {
+        return s.kick('Sua conta não tem um nome de jogador válido. Escolha um no launcher, na aba Conta.');
+      }
+    }
+    const name = account ? account.name : String(msg.name ?? '');
     const why = this.checkJoin(name, msg.password, null);
     if (why) return s.kick(why);
+    if (account) {
+      // trocar de nome no launcher não tira um ban
+      const prev = this.players.nameForUid(account.uid);
+      const ban = prev && prev !== name.toLowerCase() ? this.lists.bans.get(prev) : null;
+      if (ban) return s.kick(`Você está banido${ban.reason ? `: ${ban.reason}` : '.'}`);
+    }
     const key = name.toLowerCase();
 
     this.pendingNames.add(key);
     try {
-      // conta com senha (banco de dados): a senha vale em qualquer computador; sem ela, o token
-      // deste computador; e um computador sem token não entra num nome que tem senha
-      const acc = this.accounts.get(name);
-      let auth;
-      if (msg.register) {
-        // tela de login, aba "Criar conta": cria a conta com senha já na entrada
-        if (!this.accounts.enabled) return s.kick('Este servidor não tem contas (banco de dados desligado). Entre só com o nome.');
-        if (acc?.hasPassword) return s.kick('Este nome já tem conta neste servidor. Use "Entrar" com a senha.');
-        const bad = validPassword(String(msg.account ?? ''));
-        if (bad) return s.kick(bad);
-        auth = await this.players.authenticate(name, msg.token);
-        if (!auth.ok) return s.kick(auth.reason);
-        if (!s.open) return;
-        s.newToken = auth.newToken ?? null;
-        await this.admit(s, name, auth.record);
-        this.accounts.setPassword(name, String(msg.account));
-        s.hasAccount = true;
-        this.log.info(`${name} criou uma conta com senha (tela de registro)`);
-        s.title('Conta criada!', 'Use seu nome e senha para entrar de qualquer computador', 3);
-        return;
-      }
-      if (acc?.hasPassword && msg.account) {
-        if (!this.accounts.verify(name, String(msg.account))) return s.kick('Senha da conta incorreta.');
-        auth = await this.players.forceToken(name);
-      } else {
-        auth = await this.players.authenticate(name, msg.token);
-        if (!auth.ok) {
-          return s.kick(acc?.hasPassword ? 'Este nome tem conta neste servidor: digite a senha da conta na tela de login.' : auth.reason);
-        }
-        if (auth.newToken && acc?.hasPassword) return s.kick('Este nome tem conta neste servidor: digite a senha da conta na tela de login.');
-      }
+      const auth = account
+        ? await this.players.authenticateAccount(name, account.uid, msg.token)
+        : await this.players.authenticate(name, msg.token);
+      if (!auth.ok) return s.kick(auth.reason);
       if (!s.open) return; // desconectou enquanto autenticava
+      if (auth.renamedFrom) this.log.info(`${auth.renamedFrom} agora se chama ${name} (mesma conta do jogo)`);
       s.newToken = auth.newToken ?? null;
+      s.uid = account?.uid ?? null;
       await this.admit(s, name, auth.record);
     } finally {
       this.pendingNames.delete(key);
@@ -507,7 +512,7 @@ export class GameServer {
     try {
       const row = this.accounts.touch(rec, s.ip);
       if (row?.profile) rec.profile = row.profile;
-      s.hasAccount = !!row?.hasPassword;
+      s.hasAccount = !!s.uid || !!row?.hasPassword;
     } catch (err) {
       this.log.error(`Banco de dados: login de ${name} não foi registrado: ${err.message}`);
     }

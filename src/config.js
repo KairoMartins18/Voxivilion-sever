@@ -8,6 +8,14 @@ export const DEFAULTS = {
   motd: 'Bem-vindo ao servidor!',
   maxPlayers: 20,
   password: '', // vazio = sem senha
+
+  // Conta do jogo (Firebase, a mesma do launcher): o jogador entra sem senha, com o nome da conta.
+  // required = false volta ao login só por nome + token deste computador (ex.: LAN de teste sem internet).
+  gameAccounts: {
+    required: true,
+    projectId: 'solearch-8ea4a',
+    requireVerifiedEmail: false,
+  },
   whitelist: false,
   // atrás de nginx/caddy: usa X-Forwarded-For para o IP do jogador (bans por IP)
   trustProxy: false,
@@ -89,6 +97,9 @@ const ENV_KEYS = {
   MOTD: ['motd', String],
   MAX_PLAYERS: ['maxPlayers', Number],
   VOXELION_PASSWORD: ['password', String],
+  GAME_ACCOUNTS: ['gameAccounts.required', (v) => !['off', 'false', '0'].includes(v.toLowerCase())],
+  FIREBASE_PROJECT_ID: ['gameAccounts.projectId', String],
+  REQUIRE_VERIFIED_EMAIL: ['gameAccounts.requireVerifiedEmail', (v) => v === 'true' || v === '1'],
   WHITELIST: ['whitelist', (v) => v === 'true' || v === '1'],
   TRUST_PROXY: ['trustProxy', (v) => v === 'true' || v === '1'],
   GAME_VERSION: ['gameVersion', String],

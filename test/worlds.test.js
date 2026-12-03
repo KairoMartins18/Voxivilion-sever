@@ -46,9 +46,9 @@ class Client {
   drain() {
     this.inbox = [];
   }
-  async join(name) {
+  async join(name, extra = {}) {
     await this.open;
-    this.send({ t: 'hello', proto: PROTOCOL_VERSION, version: '1.1.0', name });
+    this.send({ t: 'hello', proto: PROTOCOL_VERSION, version: '1.1.0', name, ...extra });
     const w = await this.wait('welcome');
     this.epoch = w.epoch;
     return w;
@@ -100,6 +100,7 @@ before(async () => {
       autosaveSeconds: 3600,
       motd: '',
       admin: { password: PASSWORD },
+      gameAccounts: { required: false },
     }),
     createLogger({ quiet: true }),
   ).start();
@@ -614,44 +615,33 @@ test('Build Battle: câmaras de vidro, menu da câmara troca o piso e a votaçã
   await b.close();
 });
 
-test('contas: /conta criar protege o nome, a senha entra de outro computador e o perfil fica no banco', async () => {
+test('contas: perfil e moedas ficam no banco; /conta informa; o painel lista e libera o nome', async () => {
   const a = new Client();
   const w1 = await a.join('Contista');
   assert.ok(w1.token);
-  a.send({ t: 'chat', m: '/conta criar abc123 abc123' });
-  await a.wait('chat', (m) => /Conta criada/.test(m.m));
+  a.send({ t: 'chat', m: '/conta' });
+  assert.match((await a.wait('chat', (m) => /sem conta do jogo/.test(m.m))).m, /Contista/);
   server.economy.add(server.byName.get('contista'), 77);
   await a.close();
   await new Promise((r) => setTimeout(r, 100));
   const row = server.accounts.get('Contista');
-  assert.equal(row.hasPassword, true);
   assert.equal(row.profile.coins, row.coins);
   assert.ok(row.coins >= 277);
-  // outro computador (sem token): sem senha não entra
-  let b = new Client();
-  await b.open;
-  b.send({ t: 'hello', proto: PROTOCOL_VERSION, version: '1.1.0', name: 'Contista' });
-  assert.match((await b.wait('kick')).reason, /senha da conta/);
-  b = new Client();
-  await b.open;
-  b.send({ t: 'hello', proto: PROTOCOL_VERSION, version: '1.1.0', name: 'Contista', account: 'errada1' });
-  assert.match((await b.wait('kick')).reason, /incorreta/);
-  b = new Client();
-  await b.open;
-  b.send({ t: 'hello', proto: PROTOCOL_VERSION, version: '1.1.0', name: 'Contista', account: 'abc123' });
-  const w2 = await b.wait('welcome');
-  assert.ok(w2.token && w2.token !== w1.token); // token novo para este computador
+  // o mesmo computador (token) volta com as moedas
+  const b = new Client();
+  await b.join('Contista', { token: w1.token });
   b.send({ t: 'chat', m: '/moedas' });
   assert.match((await b.wait('chat', (m) => /moedas/.test(m.m))).m, new RegExp(`${row.coins}`));
   await b.close();
-  // painel: lista e "liberar nome"
+  await new Promise((r) => setTimeout(r, 100));
+  // painel: lista e "liberar nome" (outro computador passa a poder usar o nome)
   let r = await panel.call('/accounts?q=contis');
-  assert.equal(r.body.list[0].hasPassword, true);
+  assert.equal(r.body.list[0].name, 'Contista');
   assert.equal(r.body.status.engine, 'SQLite');
   r = await panel.call('/accounts/Contista/reset', { method: 'POST' });
-  assert.equal(server.accounts.get('Contista').hasPassword, false);
-  // a senha nunca vai para o log
-  assert.ok(!server.log.backlog().some((l) => /abc123/.test(l.m ?? l)));
+  const c = new Client();
+  assert.ok((await c.join('Contista')).token);
+  await c.close();
 });
 
 test('exportar e restaurar a configuração (com mundos e contas)', async () => {

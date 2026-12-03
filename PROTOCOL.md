@@ -11,7 +11,7 @@ Conexão: `ws://host:7777/` (ou `wss://` atrás de um proxy com TLS). No Godot, 
 - Blocos são identificados pelo **nome** (`"stone"`, `"oak_log"`, `"air"`...), nunca pelo id
   numérico, que muda entre versões e mods. Use `BlockDB.id(nome)` / `BlockDB.keys[id]`.
 - O cliente aplica as próprias edições na hora (otimista) e desfaz se receber `block_reject`.
-- Coordenadas de bloco são inteiras e absolutas. Chunk = `x >> 4`, `z >> 4` (16×16, altura 450).
+- Coordenadas de bloco são inteiras e absolutas. Chunk = `x >> 4`, `z >> 4` (16×16, altura 500).
 - Faces das pinturas: índice 0..5 na ordem de `ChunkMesher.NORMALS`: +X, -X, +Y, -Y, +Z, -Z.
 - Cores: `[r, g, b, a]` de 0 a 255.
 
@@ -20,29 +20,33 @@ Conexão: `ws://host:7777/` (ou `wss://` atrás de um proxy com TLS). No Godot, 
 Cliente → servidor (primeira mensagem, até 10 s após conectar):
 
 ```json
-{ "t": "hello", "proto": 1, "version": "1.1.0", "name": "Kairo", "token": "...", "password": "...", "account": "..." }
+{ "t": "hello", "proto": 1, "version": "1.1.0", "name": "Kairo", "idToken": "...", "token": "...", "password": "..." }
 ```
 
-- `account`: senha da conta (quem criou com `/conta criar`). Com ela o login vale mesmo sem o token
-  deste computador, e o `welcome` traz um token novo. Um nome com conta não entra sem token nem senha.
-- `register: true` (opcional, aba "Criar conta" da tela de login): cria a conta com a senha de
-  `account` (6 a 64 caracteres) já na entrada. Recusado (`kick`) se o nome já tiver conta, se a
-  senha for inválida, se o banco de dados estiver desligado ou se o nome estiver reservado por
-  outro computador (token).
+- `idToken`: **conta do jogo** (a do launcher, Firebase Authentication). O jogo troca a sessão que o
+  launcher passa (variável de ambiente `TSA_ACCOUNT`) por um ID token novo e o manda aqui; não há
+  senha de conta. O servidor confere a assinatura com as chaves públicas do Google e os campos
+  `aud`/`iss` (projeto `gameAccounts.projectId`) e `exp`. O nome de jogador é o da conta (`name` do
+  token), não o campo `name`. Cada nome fica preso ao uid da conta que entrou com ele primeiro; se a
+  conta trocar de nome no launcher, o registro do jogador vai junto. Obrigatório por padrão
+  (`gameAccounts.required`; `GAME_ACCOUNTS=off` desliga, por exemplo numa LAN de teste sem internet).
+  Recusado (`kick`) sem token, com token inválido/expirado, ou se o nome for de outra conta.
+- `name`: só vale com as contas do jogo desligadas.
 
 - `version` = `Game.game_version()`. Com `strictVersion`, maior.menor tem de ser igual à do servidor.
-- `token`: omitido no primeiro login no servidor. Não há contas: o primeiro login **reserva o nome**
-  e o `welcome` traz um `token` que o cliente deve guardar **por servidor** (ex.: em
-  `user://servers.cfg`) e mandar sempre. Sem ele, o nome não pode ser usado de novo
-  (um admin libera com `/resetauth <nome>`).
-- `password`: só se o servidor tiver senha (veja `password` em `/status`).
+- `token`: com as contas do jogo desligadas, o primeiro login **reserva o nome** e o `welcome`
+  traz um `token` que o cliente deve guardar **por servidor** (ex.: em `user://servers.cfg`) e
+  mandar sempre. Sem ele, o nome não pode ser usado de novo (um admin libera com `/resetauth <nome>`).
+  Com as contas ligadas, ele só serve uma vez: um nome reservado antes das contas passa para a conta
+  que entrar com o token antigo.
+- `password`: a senha do servidor, só se o dono pôs uma (veja `password` em `/status`); não é a da conta.
 
 Servidor → cliente:
 
 ```json
 {
   "t": "welcome", "proto": 1, "id": 3, "name": "Kairo",
-  "token": "só no primeiro login",
+  "token": "só no primeiro login, com as contas do jogo desligadas",
   "server": { "name": "...", "motd": "..." },
   "world": { "name": "...", "seed": 123, "mode": 0, "type": 0, "terrain_enabled": true,
              "imported": false, "gen_version": 3, "game_version": "1.1.0" },

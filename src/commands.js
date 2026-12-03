@@ -1,7 +1,6 @@
 // Comandos do servidor. Valem no console (sender = null, sempre admin) e no chat com "/" (só ops,
 // exceto os marcados como públicos).
 
-import { validPassword } from './accounts.js';
 import { PLAYER_NAME_RE } from './constants.js';
 
 const COMMANDS = {
@@ -348,52 +347,24 @@ const COMMANDS = {
   },
   conta: {
     public: true,
-    usage: 'conta [criar <senha> <senha> | senha <atual> <nova>]',
-    desc: 'cria uma conta com senha (para entrar de qualquer computador) ou troca a senha',
+    usage: 'conta',
+    desc: 'mostra com que conta você entrou',
     run(ctx) {
       const s = ctx.sender;
-      const acc = ctx.server.accounts;
       if (!s) return ctx.reply('Use no jogo.');
-      if (!acc.enabled) return ctx.reply('O banco de dados do servidor está desligado: contas indisponíveis.');
-      const [sub, a, b] = ctx.args;
-      const row = acc.get(s.name);
-      if (!sub) {
-        return ctx.reply(row?.hasPassword
-          ? `Sua conta ${s.name} tem senha: entre de qualquer computador digitando-a na lista de servidores. Trocar: /conta senha <atual> <nova>`
-          : 'Você ainda não tem senha. /conta criar <senha> <senha> protege seu nome, moedas e itens e deixa você entrar de qualquer computador.');
-      }
-      if (sub === 'criar') {
-        if (row?.hasPassword) return ctx.reply('Sua conta já tem senha. Para trocar: /conta senha <atual> <nova>');
-        const bad = validPassword(a);
-        if (bad) return ctx.reply(bad);
-        if (a !== b) return ctx.reply('As duas senhas não são iguais. Uso: /conta criar <senha> <senha>');
-        acc.setPassword(s.name, a);
-        s.hasAccount = true;
-        ctx.server.log.info(`${s.name} criou uma conta com senha`);
-        s.title('Conta criada!', 'Suas moedas e seu nome estão guardados', 3);
-        return ctx.reply('Conta criada. Em outro computador, digite esta senha no campo "Senha da conta" da lista de servidores.');
-      }
-      if (sub === 'senha') {
-        if (!row?.hasPassword) return ctx.reply('Você ainda não tem senha: /conta criar <senha> <senha>');
-        if (!acc.verify(s.name, a)) return ctx.reply('Senha atual incorreta.');
-        const bad = validPassword(b);
-        if (bad) return ctx.reply(bad);
-        acc.setPassword(s.name, b);
-        ctx.server.log.info(`${s.name} trocou a senha da conta`);
-        return ctx.reply('Senha trocada.');
-      }
-      return ctx.reply('Uso: /conta, /conta criar <senha> <senha> ou /conta senha <atual> <nova>');
+      if (s.uid) return ctx.reply(`Você entrou com a conta do jogo ${s.name}. Para trocar de nome ou de conta, use o launcher (aba Conta).`);
+      return ctx.reply(`Você entrou como ${s.name}, sem conta do jogo (este servidor aceita entrar só pelo nome).`);
     },
   },
   conta_resetar: {
     usage: 'conta_resetar <jogador>',
-    desc: 'tira a senha da conta (o jogador cria outra) e o token do nome',
+    desc: 'libera o nome: o próximo login com ele (de qualquer conta) fica com o nome',
     async run(ctx) {
       const name = String(ctx.args[0] ?? '');
       if (!name) return ctx.reply('Uso: conta_resetar <jogador>');
       const a = ctx.server.accounts.setPassword(name, null);
       const b = await ctx.server.players.resetAuth(name);
-      ctx.reply(a || b ? `Conta de ${name} sem senha e sem token: o próximo login com esse nome fica com ele.` : `${name} não tem conta.`);
+      ctx.reply(a || b ? `Nome ${name} liberado: o próximo login com esse nome fica com ele.` : `${name} não tem conta.`);
     },
   },
   send: {
@@ -409,11 +380,11 @@ const COMMANDS = {
   },
   resetauth: {
     usage: 'resetauth <jogador>',
-    desc: 'libera o nome para um novo token',
+    desc: 'libera o nome (solta a conta do jogo ou o token presos a ele)',
     async run(ctx, [name]) {
       if (!name) return ctx.reply('Uso: /resetauth <jogador>');
       const ok = await ctx.server.players.resetAuth(name);
-      ctx.reply(ok ? `Token de ${name} apagado: o próximo login com esse nome recebe um novo.` : `${name} nunca entrou neste servidor.`);
+      ctx.reply(ok ? `Nome ${name} liberado: o próximo login com esse nome fica com ele.` : `${name} nunca entrou neste servidor.`);
     },
   },
   save: {

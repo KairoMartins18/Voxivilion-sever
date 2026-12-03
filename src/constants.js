@@ -3,7 +3,7 @@
 export const PROTOCOL_VERSION = 1;
 
 export const CHUNK_SIZE = 16; // World.CS
-export const WORLD_HEIGHT = 450; // World.H
+export const WORLD_HEIGHT = 500; // World.H
 export const REGION_CHUNKS = 32; // regiões de 32x32 chunks (cc >> 5)
 export const GEN_VERSION = 3; // Game.GEN_VERSION
 

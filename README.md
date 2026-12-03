@@ -137,13 +137,18 @@ servidor de banco para instalar ou configurar. Ele fica no mesmo volume dos mund
 nuvem), entra nos backups automáticos e na exportação de configuração.
 
 - Todo jogador ganha uma linha no banco ao entrar, com as moedas, os itens da loja e as estatísticas.
-- **`/conta criar <senha> <senha>`** cria a senha da conta. Depois disso, em outro computador, o
-  jogador digita a senha no campo *Senha da conta* da lista de servidores. Sem a senha, o nome
-  continua preso ao computador onde entrou pela primeira vez (token).
-- `/conta senha <atual> <nova>` troca a senha; `/conta` mostra o estado.
-- As senhas são guardadas só como hash (scrypt) e nunca aparecem no log nem no chat.
-- Painel: *Jogadores → Contas* lista e procura as contas; **Liberar nome** tira senha e token (para
-  quem esqueceu a senha). *Configurações → Banco de dados* mostra o estado e o tamanho. Pelo console:
+- **Entrar é com a conta do jogo**, a mesma do launcher (Firebase), sem senha: o jogo manda um ID
+  token da conta e o servidor o confere com as chaves públicas do Google (não precisa de chave
+  secreta, só do id do projeto). O nome de jogador é o da conta; cada nome fica preso à conta que
+  entrou com ele primeiro, e trocar de nome no launcher leva o registro junto (um ban continua valendo).
+- Configuração: `gameAccounts.required` (padrão `true`; `GAME_ACCOUNTS=off` volta a entrar só pelo
+  nome, com o nome preso ao computador por token), `gameAccounts.projectId` (`FIREBASE_PROJECT_ID`) e
+  `gameAccounts.requireVerifiedEmail` (`REQUIRE_VERIFIED_EMAIL=true` exige o e-mail confirmado).
+- Nomes reservados antes das contas (só por token) passam para a conta que entrar uma vez pelo mesmo
+  computador; senão, um admin libera o nome.
+- `/conta` mostra com que conta você entrou.
+- Painel: *Jogadores → Contas* lista e procura as contas; **Liberar nome** solta o nome da conta (ou do
+  token) presa a ele. *Configurações → Banco de dados* mostra o estado e o tamanho. Pelo console:
   `conta_resetar <jogador>`.
 
 ### Exportar e restaurar a configuração
@@ -285,8 +290,8 @@ No console (sem `/`) ou no chat (com `/`, só ops, exceto os públicos):
 | `world [list \| <id>]`, `lobby` | públicos: lista os mundos, vai para um, volta à entrada |
 | `ilha [reiniciar]` (OneBlock, Skyblock), `nota <1-5>` (Build Battle), `plot ...` (plots), `parkour` (lobby) | públicos, dentro do minigame |
 | `menu`, `loja`, `perfil [jogador]`, `moedas`, `diario`, `pagar <jogador> <qtd>` | públicos: menu do servidor e moedas |
-| `conta`, `conta criar <senha> <senha>`, `conta senha <atual> <nova>` | públicos: conta com senha |
-| `conta_resetar <jogador>` | tira a senha e o token de um nome |
+| `conta` | público: mostra com que conta você entrou |
+| `conta_resetar <jogador>` | libera o nome (solta a conta do jogo ou o token presos a ele) |
 | `moedas_dar <jogador> <qtd>` | dá (ou tira, com número negativo) moedas |
 | `say <texto>` | aviso para todos |
 | `kick <jogador> [motivo]` | |
@@ -297,7 +302,7 @@ No console (sem `/`) ou no chat (com `/`, só ops, exceto os públicos):
 | `setworldspawn [x y z] [mundo]` | spawn do mundo (sem coordenadas: onde você está; também `setspawn`). No singleplayer o jogo tem o mesmo comando |
 | `world create <id> <preset>`, `world delete <id>`, `send <jogador> <mundo>` | mundos |
 | `time set\|add <0..1 \| day \| noon \| night \| midnight>` | |
-| `resetauth <jogador>` | libera o nome se o jogador perdeu o token |
+| `resetauth <jogador>` | libera o nome (solta a conta do jogo ou o token presos a ele) |
 | `save`, `stop` | |
 
 ## Limites conhecidos

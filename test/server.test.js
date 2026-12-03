@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,6 +8,7 @@ import WebSocket from 'ws';
 import { DEFAULTS, applyEnv, defaultConfig } from '../src/config.js';
 import { PROTOCOL_VERSION } from '../src/constants.js';
 import { createLogger } from '../src/log.js';
+import { GameAccounts } from '../src/game_accounts.js';
 import { GameServer } from '../src/server.js';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'voxelion-test-'));
@@ -21,6 +23,7 @@ function makeConfig(extra = {}) {
     autosaveSeconds: 3600,
     motd: '',
     admin: { password: 'segredo-de-teste' },
+    gameAccounts: { required: false },
     ...extra,
   });
 }
@@ -219,27 +222,128 @@ test('tudo persiste depois de reiniciar o servidor', async () => {
   await again.close();
 });
 
-test('tela de registro: cria conta com senha na entrada e o login com a senha vale em outro computador', async () => {
-  if (!server.accounts.enabled) return; // sem SQLite neste ambiente
-  const a = new Client(server.port);
-  const w = await a.join('Registro1', { register: true, account: 'senha123' });
-  assert.ok(w.token);
-  await a.close();
-  assert.ok(server.accounts.get('Registro1').hasPassword);
-  // outro computador (sem token) entra com a senha
-  const b = new Client(server.port);
-  await b.join('Registro1', { account: 'senha123' });
-  await b.close();
-  // registrar de novo o mesmo nome é recusado
-  const c = new Client(server.port);
+// ---- conta do jogo (Firebase): tokens assinados por uma chave de teste no lugar das do Google
+
+const PROJECT = 'projeto-teste';
+const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+let nextUid = 0;
+
+function idToken(claims, { kid = 'k1', key = privateKey } = {}) {
+  const now = Math.floor(Date.now() / 1000);
+  const enc = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const body = { iss: `https://securetoken.google.com/${PROJECT}`, aud: PROJECT, iat: now, exp: now + 3600, auth_time: now, ...claims };
+  const data = `${enc({ alg: 'RS256', kid, typ: 'JWT' })}.${enc(body)}`;
+  return `${data}.${crypto.sign('RSA-SHA256', Buffer.from(data), key).toString('base64url')}`;
+}
+
+async function accountServer() {
+  const dir = fs.mkdtempSync(path.join(tmp, 'contas-'));
+  const srv = await new GameServer(
+    makeConfig({ dataDir: path.join(dir, 'data'), worldsDir: path.join(dir, 'worlds'), world: { dir: path.join(dir, 'world'), seed: '7' }, gameAccounts: { required: true, projectId: PROJECT } }),
+    quiet,
+  ).start();
+  srv.gameAccounts = new GameAccounts({ projectId: PROJECT, fetchKeys: async () => ({ keys: new Map([['k1', publicKey]]), ttlMs: 60000 }) });
+  return srv;
+}
+
+async function kicked(port, hello) {
+  const c = new Client(port);
   await c.open;
-  c.send({ t: 'hello', proto: PROTOCOL_VERSION, version: '1.1.0', name: 'Registro1', register: true, account: 'outra123' });
-  const k = await c.wait('kick');
-  assert.match(k.reason, /já tem conta/);
-  // senha curta é recusada
-  const d = new Client(server.port);
-  await d.open;
-  d.send({ t: 'hello', proto: PROTOCOL_VERSION, version: '1.1.0', name: 'Registro2', register: true, account: '123' });
-  const k2 = await d.wait('kick');
-  assert.match(k2.reason, /6 caracteres/);
+  c.send({ t: 'hello', proto: PROTOCOL_VERSION, version: '1.1.0', ...hello });
+  return (await c.wait('kick')).reason;
+}
+
+test('conta do jogo: entra sem senha com o nome da conta, e o nome fica preso à conta', async () => {
+  const srv = await accountServer();
+  try {
+    const uid = `uid${++nextUid}`;
+    const a = new Client(srv.port);
+    // o nome mandado no hello é ignorado: vale o da conta
+    const w = await a.join('Outro', { idToken: idToken({ sub: uid, name: 'Ana_1' }) });
+    assert.equal(w.name, 'Ana_1');
+    assert.equal(w.token, undefined); // sem token por computador
+    await a.close();
+    // a mesma conta entra de "outro computador" (sem token nenhum)
+    const b = new Client(srv.port);
+    assert.equal((await b.join('x', { idToken: idToken({ sub: uid, name: 'Ana_1' }) })).name, 'Ana_1');
+    await b.close();
+    // outra conta com o mesmo nome é recusada
+    assert.match(await kicked(srv.port, { idToken: idToken({ sub: 'intrusa', name: 'Ana_1' }) }), /outra conta/);
+    // sem token, token falso, expirado ou de outro projeto: recusados
+    assert.match(await kicked(srv.port, { name: 'Ana_1' }), /launcher/);
+    assert.match(await kicked(srv.port, { idToken: 'a.b.c' }), /inválida ou expirada/);
+    const evil = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
+    assert.match(await kicked(srv.port, { idToken: idToken({ sub: uid, name: 'Ana_1' }, { key: evil }) }), /inválida ou expirada/);
+    assert.match(await kicked(srv.port, { idToken: idToken({ sub: uid, name: 'Ana_1', exp: 1000 }) }), /inválida ou expirada/);
+    assert.match(await kicked(srv.port, { idToken: idToken({ sub: uid, name: 'Ana_1', aud: 'outro' }) }), /inválida ou expirada/);
+    // conta sem nome de jogador válido
+    assert.match(await kicked(srv.port, { idToken: idToken({ sub: 'semnome' }) }), /nome de jogador/);
+  } finally {
+    await srv.stop();
+  }
+});
+
+test('conta do jogo: trocar de nome no launcher leva o registro; ban vale pelo nome antigo; /resetauth libera', async () => {
+  const srv = await accountServer();
+  try {
+    const uid = `uid${++nextUid}`;
+    const a = new Client(srv.port);
+    await a.join('', { idToken: idToken({ sub: uid, name: 'Velho' }) });
+    a.send({ t: 'data', d: { health: 9 } });
+    await new Promise((r) => setTimeout(r, 100));
+    await a.close();
+    await new Promise((r) => setTimeout(r, 100));
+    const b = new Client(srv.port);
+    const w = await b.join('', { idToken: idToken({ sub: uid, name: 'Novo' }) });
+    assert.equal(w.name, 'Novo');
+    assert.equal(w.you.data?.health, 9);
+    await b.close();
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(await srv.players.load('Velho'), null);
+    // nome antigo de outra conta banida não escapa do ban trocando de nome
+    const uid2 = `uid${++nextUid}`;
+    const c = new Client(srv.port);
+    await c.join('', { idToken: idToken({ sub: uid2, name: 'Banido' }) });
+    await c.close();
+    await srv.lists.bans.add('banido', { reason: 'teste' });
+    assert.match(await kicked(srv.port, { idToken: idToken({ sub: uid2, name: 'Disfarce' }) }), /banido/);
+    await srv.lists.bans.remove('banido');
+    // admin libera o nome: outra conta pode ficar com ele
+    assert.ok(await srv.players.resetAuth('Novo'));
+    const d = new Client(srv.port);
+    assert.equal((await d.join('', { idToken: idToken({ sub: 'outra', name: 'Novo' }) })).name, 'Novo');
+    await d.close();
+  } finally {
+    await srv.stop();
+  }
+});
+
+test('conta do jogo: nome reservado antes das contas só passa para a conta com o token antigo', async () => {
+  const srv = await accountServer();
+  try {
+    srv.cfg.gameAccounts.required = false;
+    const old = new Client(srv.port);
+    const w = await old.join('Antigo');
+    await old.close();
+    await new Promise((r) => setTimeout(r, 100));
+    srv.cfg.gameAccounts.required = true;
+    assert.match(await kicked(srv.port, { idToken: idToken({ sub: 'x1', name: 'Antigo' }) }), /resetauth/);
+    const ok = new Client(srv.port);
+    assert.equal((await ok.join('', { idToken: idToken({ sub: 'x2', name: 'Antigo' }), token: w.token })).name, 'Antigo');
+    await ok.close();
+    await new Promise((r) => setTimeout(r, 100));
+    // daqui em diante o nome é da conta: o token antigo sozinho não entra mais
+    srv.cfg.gameAccounts.required = false;
+    assert.match(await kicked(srv.port, { name: 'Antigo', token: w.token }), /conta do jogo/);
+  } finally {
+    await srv.stop();
+  }
+});
+
+test('GAME_ACCOUNTS=off desliga as contas do jogo', () => {
+  const cfg = structuredClone(DEFAULTS);
+  assert.equal(cfg.gameAccounts.required, true);
+  applyEnv(cfg, { GAME_ACCOUNTS: 'off', FIREBASE_PROJECT_ID: 'p2' });
+  assert.equal(cfg.gameAccounts.required, false);
+  assert.equal(cfg.gameAccounts.projectId, 'p2');
 });
